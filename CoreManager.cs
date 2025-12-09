@@ -112,6 +112,10 @@ namespace AppFreezer
                         NativeHelper.GetWindowRect(hWnd, out NativeHelper.RECT rect);
                         if (rect.Width <= 0 || rect.Height <= 0) continue;
 
+                        // 核心修改：在隐藏原窗口前，获取它在Z序上的前一个窗口（Previous Sibling）
+                        // 这样我们可以把Overlay插到同样的位置，保证"无感"，不弹窗到最前
+                        IntPtr hPrev = NativeHelper.GetWindow(hWnd, NativeHelper.GW_HWNDPREV);
+
                         // 截图
                         Bitmap bmp = new Bitmap(rect.Width, rect.Height);
                         using (Graphics g = Graphics.FromImage(bmp))
@@ -135,7 +139,19 @@ namespace AppFreezer
                         var overlay = new OverlayForm(app, bmp, hWnd, UnfreezeApp);
                         overlay.Location = new Point(rect.Left, rect.Top);
                         overlay.Size = new Size(rect.Width, rect.Height);
+
+                        // 显示窗口（由于重写了ShowWithoutActivation，此处不会抢焦点）
                         overlay.Show();
+
+                        // 核心修改：调整Z序
+                        // 如果原窗口上面有其他窗口(hPrev != 0)，我们将Overlay插入到那个窗口后面
+                        // 从而实现 Overlay 完美替代原窗口在堆叠中的位置
+                        if (hPrev != IntPtr.Zero)
+                        {
+                            NativeHelper.SetWindowPos(overlay.Handle, hPrev, 0, 0, 0, 0,
+                                NativeHelper.SWP_NOMOVE | NativeHelper.SWP_NOSIZE | NativeHelper.SWP_NOACTIVATE);
+                        }
+
                         overlays.Add(overlay);
                     }
                 }
@@ -168,8 +184,7 @@ namespace AppFreezer
         {
             Console.WriteLine($"[Core] 尝试解冻: {app.AppName}");
 
-            // 1. 恢复进程（必须先根据路径找进程，因为PID可能在，但句柄可能变，不过挂起状态下通常PID不变）
-            // 注意：因为进程挂起了，GetProcessesByName 可能依然有效，但需要确保能获取 Handle
+            // 1. 恢复进程
             var processes = GetProcessesByPath(app.ExePath);
             foreach (var p in processes)
             {
@@ -197,10 +212,10 @@ namespace AppFreezer
                         NativeHelper.ShowWindow(originalHwnd, NativeHelper.SW_SHOW);
 
                         // 应用 Overlay 的新位置到原窗口
-                        // 如果 Overlay 移动了，将新坐标赋给原窗口
+                        // 注意：这里使用 SWP_NOACTIVATE，防止解冻后台程序时突然弹窗抢焦点
                         NativeHelper.SetWindowPos(originalHwnd, (IntPtr)0,
                             overlay.Location.X, overlay.Location.Y, 0, 0,
-                            NativeHelper.SWP_NOSIZE | NativeHelper.SWP_NOZORDER | NativeHelper.SWP_SHOWWINDOW);
+                            NativeHelper.SWP_NOSIZE | NativeHelper.SWP_NOZORDER | NativeHelper.SWP_SHOWWINDOW | NativeHelper.SWP_NOACTIVATE);
 
                         // 关闭遮罩
                         if (!overlay.IsDisposed) overlay.Close();
@@ -222,7 +237,6 @@ namespace AppFreezer
             if (Settings?.Whitelist == null) return;
 
             // 遍历所有被标记为冻结的 App 进行解冻
-            // 使用 ToList 避免在遍历修改集合时报错
             foreach (var app in Settings.Whitelist.Where(a => a.IsFrozen).ToList())
             {
                 UnfreezeApp(app);

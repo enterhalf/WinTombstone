@@ -18,6 +18,9 @@ namespace AppFreezer
         private bool _isDragging = false;
         private bool _hasMoved = false;
 
+        // --- 核心修改：确保窗口显示时不抢夺焦点 ---
+        protected override bool ShowWithoutActivation => true;
+
         public OverlayForm(TargetApp app, Bitmap screenshot, IntPtr originalHwnd, Action<TargetApp> unfreezeCallback)
         {
             InitializeComponent();

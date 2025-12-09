@@ -79,6 +79,11 @@ namespace AppFreezer
         public const uint SWP_NOACTIVATE = 0x0010;
         public const uint SWP_SHOWWINDOW = 0x0040;
 
+        // --- 新增：获取窗口Z序相关 ---
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
+        public const uint GW_HWNDPREV = 3; // 获取Z序的上一个窗口
+
         /// <summary>
         /// 获取指定进程ID的所有可见窗口句柄
         /// </summary>
@@ -90,7 +95,6 @@ namespace AppFreezer
                 GetWindowThreadProcessId(hWnd, out uint pid);
                 if (pid == processId && IsWindowVisible(hWnd))
                 {
-                    // 过滤掉面积为0的窗口或者一些奇怪的工具窗口，可以根据需要增加 GetWindowRect 判断
                     GetWindowRect(hWnd, out RECT r);
                     if (r.Width > 0 && r.Height > 0)
                     {
