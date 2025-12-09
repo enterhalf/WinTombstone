@@ -51,7 +51,7 @@ namespace AppFreezer
                 g.DrawImage(_screenshot, 0, 0, this.Width, this.Height);
             }
 
-            using (SolidBrush brush = new SolidBrush(Color.FromArgb(230, 200, 220, 255)))
+            using (SolidBrush brush = new SolidBrush(Color.FromArgb(128, 200, 220, 255)))
             {
                 g.FillRectangle(brush, this.ClientRectangle);
             }
