@@ -7,18 +7,16 @@ namespace AppFreezer
 {
     public partial class OverlayForm : Form
     {
-        private TargetApp _targetApp;
-        private Action<TargetApp> _unfreezeCallback;
-        private Bitmap _screenshot;
+        private readonly TargetApp _targetApp;
+        private readonly Action<TargetApp> _unfreezeCallback;
+        private readonly Bitmap _screenshot;
 
-        // 每个 Overlay 对应一个具体的原始窗口句柄
-        public IntPtr OriginalWindowHandle { get; private set; }
+        public IntPtr OriginalWindowHandle { get; }
 
         private Point _dragStartPoint;
-        private bool _isDragging = false;
-        private bool _hasMoved = false;
+        private bool _isDragging;
+        private bool _hasMoved;
 
-        // --- 核心修改：确保窗口显示时不抢夺焦点 ---
         protected override bool ShowWithoutActivation => true;
 
         public OverlayForm(TargetApp app, Bitmap screenshot, IntPtr originalHwnd, Action<TargetApp> unfreezeCallback)
@@ -29,17 +27,19 @@ namespace AppFreezer
             OriginalWindowHandle = originalHwnd;
             _unfreezeCallback = unfreezeCallback;
 
-            this.DoubleBuffered = true;
-            this.Cursor = Cursors.Hand;
-            this.Text = app.AppName; // 保持任务栏名称一致
+            DoubleBuffered = true;
+            Cursor = Cursors.Hand;
+            Text = app.AppName;
 
+            TryLoadIcon(app.ExePath);
+        }
+
+        private void TryLoadIcon(string path)
+        {
             try
             {
-                if (File.Exists(app.ExePath))
-                {
-                    var icon = Icon.ExtractAssociatedIcon(app.ExePath);
-                    if (icon != null) this.Icon = icon;
-                }
+                if (File.Exists(path))
+                    Icon = Icon.ExtractAssociatedIcon(path);
             }
             catch { }
         }
@@ -47,24 +47,28 @@ namespace AppFreezer
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e);
-            Graphics g = e.Graphics;
+            var g = e.Graphics;
 
+            // 绘制截图
             if (_screenshot != null)
+                g.DrawImage(_screenshot, 0, 0, Width, Height);
+
+            // 绘制半透明遮罩
+            using (var brush = new SolidBrush(Color.FromArgb(230, 200, 220, 255))) // 90% 透明度 (约230 alpha)
             {
-                g.DrawImage(_screenshot, 0, 0, this.Width, this.Height);
+                g.FillRectangle(brush, ClientRectangle);
             }
 
-            using (SolidBrush brush = new SolidBrush(Color.FromArgb(128, 200, 220, 255)))
-            {
-                g.FillRectangle(brush, this.ClientRectangle);
-            }
-
+            // 绘制冻结图标
             string iconText = "❄";
-            Font iconFont = new Font("Segoe UI Emoji", 24, FontStyle.Bold);
-            SizeF size = g.MeasureString(iconText, iconFont);
-            g.DrawString(iconText, iconFont, Brushes.Blue, this.Width - size.Width - 10, this.Height - size.Height - 10);
+            using (var iconFont = new Font("Segoe UI Emoji", 24, FontStyle.Bold))
+            {
+                var size = g.MeasureString(iconText, iconFont);
+                g.DrawString(iconText, iconFont, Brushes.Blue, Width - size.Width - 10, Height - size.Height - 10);
+            }
 
-            ControlPaint.DrawBorder(g, this.ClientRectangle, Color.LightBlue, ButtonBorderStyle.Solid);
+            // 边框
+            ControlPaint.DrawBorder(g, ClientRectangle, Color.LightBlue, ButtonBorderStyle.Solid);
         }
 
         protected override void OnMouseDown(MouseEventArgs e)
@@ -86,9 +90,10 @@ namespace AppFreezer
                 int dx = e.X - _dragStartPoint.X;
                 int dy = e.Y - _dragStartPoint.Y;
 
+                // 设置防抖阈值
                 if (Math.Abs(dx) > 3 || Math.Abs(dy) > 3)
                 {
-                    this.Location = new Point(this.Left + dx, this.Top + dy);
+                    Location = new Point(Left + dx, Top + dy);
                     _hasMoved = true;
                 }
             }
@@ -102,6 +107,7 @@ namespace AppFreezer
 
         protected override void OnClick(EventArgs e)
         {
+            // 如果发生了移动，则视为拖拽操作，不触发解冻
             if (_hasMoved)
             {
                 _hasMoved = false;
@@ -109,7 +115,6 @@ namespace AppFreezer
             }
 
             base.OnClick(e);
-            // 点击任何一个遮罩，触发整个App的解冻
             _unfreezeCallback?.Invoke(_targetApp);
         }
     }

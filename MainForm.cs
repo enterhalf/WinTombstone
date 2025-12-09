@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -9,54 +10,28 @@ namespace AppFreezer
 {
     public partial class MainForm : Form
     {
-        private CoreManager _core;
+        private readonly CoreManager _core;
         private const int HOTKEY_ID = 9000;
-
-        // 新增：用于在执行手动操作后暂时忽略定时器检查，防止“秒解冻”
         private DateTime _ignoreTimerUntil = DateTime.MinValue;
 
-        // 新增：用于拖拽排序的变量
-        private Rectangle _dragBoxFromMouseDown;
-        private int _rowIndexFromMouseDown;
-        private int _rowIndexOfItemUnderMouseToDrop;
+        // 拖拽排序相关
+        private Rectangle _dragBox;
+        private int _dragRowIndex = -1;
 
         public MainForm()
         {
             InitializeComponent();
             _core = new CoreManager();
             InitGrid();
-
-            _core.AppStateChanged += (app) =>
-            {
-                if (this.InvokeRequired) this.Invoke(new Action(RefreshGrid));
-                else RefreshGrid();
-            };
+            InitEvents();
 
             NativeHelper.RegisterHotKey(this.Handle, HOTKEY_ID, (uint)_core.Settings.HotkeyModifier, (uint)_core.Settings.HotkeyKey);
-
-            timerCheck.Start();
-
-            this.FormClosing += MainForm_FormClosing;
-
-            // 绑定菜单退出事件
-            exitMenuItem.Click += (s, e) => {
-                _core.RestoreAll();
-                Application.Exit();
-            };
-
-            // 新增：绑定托盘点击事件（修复点击小图标不弹出的问题）
-            notifyIcon1.MouseClick += NotifyIcon1_MouseClick;
-
-            // 新增：一键解冻按钮事件
-            btnUnfreezeAll.Click += BtnUnfreezeAll_Click;
         }
 
         private void InitGrid()
         {
             dgvList.AutoGenerateColumns = false;
             dgvList.AllowUserToAddRows = false;
-
-            // 新增：开启拖拽支持
             dgvList.AllowDrop = true;
 
             dgvList.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "程序名称", DataPropertyName = "AppName", ReadOnly = true });
@@ -64,111 +39,103 @@ namespace AppFreezer
             dgvList.Columns.Add(new DataGridViewCheckBoxColumn { HeaderText = "自动冻结", DataPropertyName = "AutoFreeze" });
             dgvList.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "超时(秒)", DataPropertyName = "TimeoutSeconds" });
 
-            DataGridViewButtonColumn btnDel = new DataGridViewButtonColumn();
-            btnDel.HeaderText = "操作";
-            btnDel.Text = "删除";
-            btnDel.UseColumnTextForButtonValue = true;
+            var btnDel = new DataGridViewButtonColumn
+            {
+                HeaderText = "操作",
+                Text = "删除",
+                UseColumnTextForButtonValue = true
+            };
             dgvList.Columns.Add(btnDel);
 
             dgvList.DataSource = new BindingSource { DataSource = _core.Settings.Whitelist };
-
-            dgvList.CellContentClick += DgvList_CellContentClick;
-            dgvList.CellValueChanged += DgvList_CellValueChanged;
-
-            // 新增：绑定拖拽相关事件
-            dgvList.MouseMove += DgvList_MouseMove;
-            dgvList.MouseDown += DgvList_MouseDown;
-            dgvList.DragOver += DgvList_DragOver;
-            dgvList.DragDrop += DgvList_DragDrop;
         }
 
-        // --- 新增：托盘图标点击处理 ---
-        private void NotifyIcon1_MouseClick(object sender, MouseEventArgs e)
+        private void InitEvents()
         {
-            if (e.Button == MouseButtons.Left)
+            _core.AppStateChanged += (app) =>
             {
-                this.Show();
-                this.WindowState = FormWindowState.Normal;
-                this.Activate();
+                if (IsDisposed) return;
+                BeginInvoke(new Action(RefreshGrid));
+            };
+
+            // Grid Events
+            dgvList.CellContentClick += DgvList_CellContentClick;
+            dgvList.CellValueChanged += (s, e) => _core.SaveSettings();
+
+            // Drag & Drop
+            dgvList.MouseMove += DgvList_MouseMove;
+            dgvList.MouseDown += DgvList_MouseDown;
+            dgvList.DragOver += (s, e) => e.Effect = DragDropEffects.Move;
+            dgvList.DragDrop += DgvList_DragDrop;
+
+            // Form/Tray Events
+            this.FormClosing += (s, e) => {
+                if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); }
+            };
+
+            exitMenuItem.Click += (s, e) => { _core.RestoreAll(); Application.Exit(); };
+
+            notifyIcon1.MouseClick += (s, e) => {
+                if (e.Button == MouseButtons.Left) { Show(); WindowState = FormWindowState.Normal; Activate(); }
+            };
+
+            btnUnfreezeAll.Click += (s, e) => {
+                SetFreezeCooldown(2);
+                _core.RestoreAll();
+                RefreshGrid();
+                _core.SaveSettings();
+                MessageBox.Show("已执行全部解冻。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            };
+        }
+
+        // --- 拖拽排序逻辑 ---
+        private void DgvList_MouseDown(object sender, MouseEventArgs e)
+        {
+            _dragRowIndex = dgvList.HitTest(e.X, e.Y).RowIndex;
+            if (_dragRowIndex != -1)
+            {
+                Size dragSize = SystemInformation.DragSize;
+                _dragBox = new Rectangle(new Point(e.X - (dragSize.Width / 2), e.Y - (dragSize.Height / 2)), dragSize);
+            }
+            else
+            {
+                _dragBox = Rectangle.Empty;
             }
         }
 
-        // --- 新增：一键全部解冻 ---
-        private void BtnUnfreezeAll_Click(object sender, EventArgs e)
-        {
-            SetFreezeCooldown(2); // 防止解冻后立刻被定时器判定冻结
-            _core.RestoreAll();
-            RefreshGrid();
-            _core.SaveSettings();
-            MessageBox.Show("已执行全部解冻。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
-        }
-
-        // --- 新增：拖拽排序逻辑开始 ---
         private void DgvList_MouseMove(object sender, MouseEventArgs e)
         {
             if ((e.Button & MouseButtons.Left) == MouseButtons.Left)
             {
-                // 如果鼠标移动超过了拖拽矩形区域，则开始拖拽
-                if (_dragBoxFromMouseDown != Rectangle.Empty && !_dragBoxFromMouseDown.Contains(e.X, e.Y))
+                if (_dragBox != Rectangle.Empty && !_dragBox.Contains(e.X, e.Y))
                 {
-                    dgvList.DoDragDrop(dgvList.Rows[_rowIndexFromMouseDown], DragDropEffects.Move);
+                    dgvList.DoDragDrop(dgvList.Rows[_dragRowIndex], DragDropEffects.Move);
                 }
             }
         }
 
-        private void DgvList_MouseDown(object sender, MouseEventArgs e)
-        {
-            // 获取鼠标下的行索引
-            _rowIndexFromMouseDown = dgvList.HitTest(e.X, e.Y).RowIndex;
-
-            if (_rowIndexFromMouseDown != -1)
-            {
-                // 记住拖拽起始位置，设置一个敏感区域
-                Size dragSize = SystemInformation.DragSize;
-                _dragBoxFromMouseDown = new Rectangle(new Point(e.X - (dragSize.Width / 2), e.Y - (dragSize.Height / 2)), dragSize);
-            }
-            else
-            {
-                _dragBoxFromMouseDown = Rectangle.Empty;
-            }
-        }
-
-        private void DgvList_DragOver(object sender, DragEventArgs e)
-        {
-            e.Effect = DragDropEffects.Move;
-        }
-
         private void DgvList_DragDrop(object sender, DragEventArgs e)
         {
-            // 获取屏幕坐标转换为客户端坐标
             Point clientPoint = dgvList.PointToClient(new Point(e.X, e.Y));
+            int targetRowIndex = dgvList.HitTest(clientPoint.X, clientPoint.Y).RowIndex;
 
-            // 获取目标行索引
-            _rowIndexOfItemUnderMouseToDrop = dgvList.HitTest(clientPoint.X, clientPoint.Y).RowIndex;
-
-            // 如果拖到了有效行，且不是同一行
-            if (_rowIndexOfItemUnderMouseToDrop != -1 && _rowIndexFromMouseDown != -1 && _rowIndexFromMouseDown != _rowIndexOfItemUnderMouseToDrop)
+            if (targetRowIndex != -1 && _dragRowIndex != -1 && _dragRowIndex != targetRowIndex)
             {
                 var list = _core.Settings.Whitelist;
-                var item = list[_rowIndexFromMouseDown];
-
-                // 移动数据
-                list.RemoveAt(_rowIndexFromMouseDown);
-                list.Insert(_rowIndexOfItemUnderMouseToDrop, item);
-
-                // 刷新显示并保存
+                var item = list[_dragRowIndex];
+                list.RemoveAt(_dragRowIndex);
+                list.Insert(targetRowIndex, item);
                 RefreshGrid();
                 _core.SaveSettings();
             }
         }
-        // --- 拖拽排序逻辑结束 ---
 
         private void DgvList_CellContentClick(object sender, DataGridViewCellEventArgs e)
         {
             if (e.RowIndex < 0) return;
             var app = _core.Settings.Whitelist[e.RowIndex];
 
-            // 按钮点击
+            // 删除按钮
             if (dgvList.Columns[e.ColumnIndex] is DataGridViewButtonColumn)
             {
                 if (app.IsFrozen) _core.UnfreezeApp(app);
@@ -176,29 +143,18 @@ namespace AppFreezer
                 RefreshGrid();
                 _core.SaveSettings();
             }
-            // 复选框点击
-            else if (e.ColumnIndex == 1)
+            // 冻结状态复选框
+            else if (e.ColumnIndex == 1) // 假设索引1是冻结状态列
             {
                 dgvList.CommitEdit(DataGridViewDataErrorContexts.Commit);
-
-                // 设置冷静期，防止点击复选框冻结时，定时器正好跑过来把它解冻了
-                SetFreezeCooldown(2);
+                SetFreezeCooldown(2); // 给点时间防止立即被自动逻辑覆盖
 
                 if (app.IsFrozen) _core.FreezeApp(app);
                 else _core.UnfreezeApp(app);
             }
         }
 
-        private void DgvList_CellValueChanged(object sender, DataGridViewCellEventArgs e)
-        {
-            _core.SaveSettings();
-        }
-
-        private void RefreshGrid()
-        {
-            var bs = dgvList.DataSource as BindingSource;
-            bs?.ResetBindings(false);
-        }
+        private void RefreshGrid() => (dgvList.DataSource as BindingSource)?.ResetBindings(false);
 
         protected override void WndProc(ref Message m)
         {
@@ -209,10 +165,7 @@ namespace AppFreezer
             base.WndProc(ref m);
         }
 
-        private void SetFreezeCooldown(double seconds)
-        {
-            _ignoreTimerUntil = DateTime.Now.AddSeconds(seconds);
-        }
+        private void SetFreezeCooldown(double seconds) => _ignoreTimerUntil = DateTime.Now.AddSeconds(seconds);
 
         private void AddNewAppAndFreezeFromForeground()
         {
@@ -220,50 +173,44 @@ namespace AppFreezer
             if (hWnd == IntPtr.Zero) return;
 
             NativeHelper.GetWindowThreadProcessId(hWnd, out uint pid);
-
+            string path;
             try
             {
-                Process p = Process.GetProcessById((int)pid);
-                string path = p.MainModule.FileName;
-
-                if (path == Application.ExecutablePath ||
-                    path.ToLower().Contains("windows\\system32") ||
-                    path.ToLower().Contains("explorer.exe"))
-                    return;
-
-                SetFreezeCooldown(2.0);
-
-                var existingApp = _core.Settings.Whitelist.FirstOrDefault(a => a.ExePath.Equals(path, StringComparison.OrdinalIgnoreCase));
-
-                if (existingApp == null)
-                {
-                    string processName = Path.GetFileNameWithoutExtension(path);
-                    var newApp = new TargetApp
-                    {
-                        AppName = processName,
-                        ExePath = path,
-                        LastActiveTime = DateTime.Now,
-                        IsFrozen = false,
-                        TimeoutSeconds = 30
-                    };
-                    _core.Settings.Whitelist.Add(newApp);
-                    _core.SaveSettings();
-                    RefreshGrid();
-
-                    _core.FreezeApp(newApp);
-                    notifyIcon1.ShowBalloonTip(1000, "操作成功", $"{processName} 已添加并冻结", ToolTipIcon.Info);
-                }
-                else
-                {
-                    if (!existingApp.IsFrozen)
-                    {
-                        _core.FreezeApp(existingApp);
-                    }
-                }
+                path = Process.GetProcessById((int)pid).MainModule?.FileName;
             }
-            catch (Exception ex)
+            catch { return; }
+
+            if (string.IsNullOrEmpty(path)) return;
+
+            // 过滤自身和系统关键进程
+            if (path.Equals(Application.ExecutablePath, StringComparison.OrdinalIgnoreCase) ||
+                path.IndexOf("windows\\system32", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                path.IndexOf("explorer.exe", StringComparison.OrdinalIgnoreCase) >= 0)
+                return;
+
+            SetFreezeCooldown(2.0);
+
+            var targetApp = _core.Settings.Whitelist.FirstOrDefault(a => a.ExePath.Equals(path, StringComparison.OrdinalIgnoreCase));
+
+            if (targetApp == null)
             {
-                Console.WriteLine($"[Main] Error: {ex.Message}");
+                targetApp = new TargetApp
+                {
+                    AppName = Path.GetFileNameWithoutExtension(path),
+                    ExePath = path,
+                    LastActiveTime = DateTime.Now,
+                    TimeoutSeconds = 30
+                };
+                _core.Settings.Whitelist.Add(targetApp);
+                _core.SaveSettings();
+                RefreshGrid();
+
+                _core.FreezeApp(targetApp);
+                notifyIcon1.ShowBalloonTip(1000, "添加成功", $"{targetApp.AppName} 已冻结", ToolTipIcon.Info);
+            }
+            else if (!targetApp.IsFrozen)
+            {
+                _core.FreezeApp(targetApp);
             }
         }
 
@@ -275,49 +222,45 @@ namespace AppFreezer
             if (fgWin == IntPtr.Zero) return;
 
             NativeHelper.GetWindowThreadProcessId(fgWin, out uint fgPid);
-            string fgPath = string.Empty;
 
+            // 查找是否有匹配的白名单应用
+            // 注意：这里避免频繁调用 Process.GetProcessById，先只比对已知的冻结进程ID可能更优，
+            // 但因为需要检测未冻结程序的活跃度，获取当前前台路径是必须的。
+            string fgPath = null;
             try
             {
-                Process p = Process.GetProcessById((int)fgPid);
-                if (p != null && p.MainModule != null)
-                {
-                    fgPath = p.MainModule.FileName;
-                }
+                fgPath = Process.GetProcessById((int)fgPid).MainModule?.FileName;
             }
             catch { return; }
 
             if (string.IsNullOrEmpty(fgPath)) return;
 
-            foreach (var app in _core.Settings.Whitelist.ToList())
+            // 遍历检查
+            foreach (var app in _core.Settings.Whitelist)
             {
-                if (string.Equals(app.ExePath, fgPath, StringComparison.OrdinalIgnoreCase))
+                bool isForeground = string.Equals(app.ExePath, fgPath, StringComparison.OrdinalIgnoreCase);
+
+                if (isForeground)
                 {
                     app.LastActiveTime = DateTime.Now;
-
                     if (app.IsFrozen)
                     {
                         _core.UnfreezeApp(app);
                     }
                 }
-                else if (!app.IsFrozen && app.AutoFreeze)
+                else
                 {
-                    if ((DateTime.Now - app.LastActiveTime).TotalSeconds > app.TimeoutSeconds)
+                    // 仅当开启自动冻结且未冻结时检查超时
+                    if (app.AutoFreeze && !app.IsFrozen)
                     {
-                        SetFreezeCooldown(1.0);
-                        Console.WriteLine($"[Auto] {app.AppName} 超时自动冻结");
-                        _core.FreezeApp(app);
+                        if ((DateTime.Now - app.LastActiveTime).TotalSeconds > app.TimeoutSeconds)
+                        {
+                            Console.WriteLine($"[Auto] {app.AppName} 超时");
+                            SetFreezeCooldown(1.0);
+                            _core.FreezeApp(app);
+                        }
                     }
                 }
-            }
-        }
-
-        private void MainForm_FormClosing(object sender, FormClosingEventArgs e)
-        {
-            if (e.CloseReason == CloseReason.UserClosing)
-            {
-                e.Cancel = true;
-                this.Hide();
             }
         }
     }
