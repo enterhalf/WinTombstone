@@ -140,6 +140,13 @@ namespace AppFreezer
                 var windows = NativeHelper.GetVisibleWindowsForProcess(p.Id);
                 foreach (var hWnd in windows)
                 {
+                    // === 修改开始：增加过滤，只处理任务栏可见的主窗口 ===
+                    if (!NativeHelper.IsTaskbarWindow(hWnd))
+                    {
+                        continue;
+                    }
+                    // === 修改结束 ===
+
                     NativeHelper.GetWindowRect(hWnd, out NativeHelper.RECT rect);
                     if (rect.Width <= 0 || rect.Height <= 0) continue;
 

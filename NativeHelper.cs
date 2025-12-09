@@ -79,10 +79,41 @@ namespace AppFreezer
         public const uint SWP_NOACTIVATE = 0x0010;
         public const uint SWP_SHOWWINDOW = 0x0040;
 
-        // --- 新增：获取窗口Z序相关 ---
+        // --- 获取窗口Z序相关 ---
         [DllImport("user32.dll", SetLastError = true)]
         public static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
         public const uint GW_HWNDPREV = 3; // 获取Z序的上一个窗口
+        public const uint GW_OWNER = 4;    // 获取窗口的所有者
+
+        // --- 新增：窗口样式获取，用于判断是否为任务栏窗口 ---
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+
+        public const int GWL_EXSTYLE = -20;
+        public const int WS_EX_APPWINDOW = 0x00040000;
+        public const int WS_EX_TOOLWINDOW = 0x00000080;
+
+        /// <summary>
+        /// 判断窗口是否应该显示在任务栏（主窗口判断逻辑）
+        /// </summary>
+        public static bool IsTaskbarWindow(IntPtr hWnd)
+        {
+            // 1. 必须是可见的
+            if (!IsWindowVisible(hWnd)) return false;
+
+            int exStyle = GetWindowLong(hWnd, GWL_EXSTYLE);
+
+            // 2. 如果包含 APPWINDOW 样式，即使有 Owner 也会显示在任务栏
+            if ((exStyle & WS_EX_APPWINDOW) != 0) return true;
+
+            // 3. 如果包含 TOOLWINDOW 样式，则不显示在任务栏
+            if ((exStyle & WS_EX_TOOLWINDOW) != 0) return false;
+
+            // 4. 如果没有 APPWINDOW 且有 Owner，通常不显示在任务栏（例如模态对话框）
+            if (GetWindow(hWnd, GW_OWNER) != IntPtr.Zero) return false;
+
+            return true;
+        }
 
         /// <summary>
         /// 获取指定进程ID的所有可见窗口句柄
