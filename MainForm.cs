@@ -224,8 +224,6 @@ namespace AppFreezer
             NativeHelper.GetWindowThreadProcessId(fgWin, out uint fgPid);
 
             // 查找是否有匹配的白名单应用
-            // 注意：这里避免频繁调用 Process.GetProcessById，先只比对已知的冻结进程ID可能更优，
-            // 但因为需要检测未冻结程序的活跃度，获取当前前台路径是必须的。
             string fgPath = null;
             try
             {
@@ -243,10 +241,15 @@ namespace AppFreezer
                 if (isForeground)
                 {
                     app.LastActiveTime = DateTime.Now;
-                    if (app.IsFrozen)
+                    // === 修复的核心代码 ===
+                    // 只有当程序被判定为前台，且窗口确实“可见”时，才进行自动解冻。
+                    // 冻结后窗口会被隐藏(SW_HIDE)，但系统有时仍会报告其为前台窗口(Zombie state)，
+                    // 此时 IsWindowVisible 为 false，从而避免错误解冻。
+                    if (app.IsFrozen && NativeHelper.IsWindowVisible(fgWin))
                     {
                         _core.UnfreezeApp(app);
                     }
+                    // =====================
                 }
                 else
                 {
