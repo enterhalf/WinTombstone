@@ -1,11 +1,13 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace AppFreezer
 {
     public static class NativeHelper
     {
-        // 挂起和恢复进程所需的 API
+        // 挂起和恢复进程
         [DllImport("ntdll.dll", PreserveSig = false)]
         public static extern void NtSuspendProcess(IntPtr processHandle);
 
@@ -26,18 +28,28 @@ namespace AppFreezer
         [DllImport("user32.dll", SetLastError = true)]
         public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
 
+        // 判断窗口是否可见
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool IsWindowVisible(IntPtr hWnd);
+
+        // 枚举窗口相关
+        public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
         // 截图相关
         [DllImport("user32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]
         public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
 
-        // 新增：后台截图核心API
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool PrintWindow(IntPtr hWnd, IntPtr hdcBlt, uint nFlags);
 
-        // PrintWindow 标志
         public const uint PW_CLIENTONLY = 0x00000001;
-        public const uint PW_RENDERFULLCONTENT = 0x00000002; // Win8.1+ 支持，能截取Chrome/Electron等硬件加速窗口
+        public const uint PW_RENDERFULLCONTENT = 0x00000002;
 
         [StructLayout(LayoutKind.Sequential)]
         public struct RECT
@@ -61,11 +73,33 @@ namespace AppFreezer
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
 
-        // SetWindowPos 标志
         public const uint SWP_NOSIZE = 0x0001;
         public const uint SWP_NOMOVE = 0x0002;
         public const uint SWP_NOZORDER = 0x0004;
         public const uint SWP_NOACTIVATE = 0x0010;
         public const uint SWP_SHOWWINDOW = 0x0040;
+
+        /// <summary>
+        /// 获取指定进程ID的所有可见窗口句柄
+        /// </summary>
+        public static List<IntPtr> GetVisibleWindowsForProcess(int processId)
+        {
+            List<IntPtr> handles = new List<IntPtr>();
+            EnumWindows(delegate (IntPtr hWnd, IntPtr lParam)
+            {
+                GetWindowThreadProcessId(hWnd, out uint pid);
+                if (pid == processId && IsWindowVisible(hWnd))
+                {
+                    // 过滤掉面积为0的窗口或者一些奇怪的工具窗口，可以根据需要增加 GetWindowRect 判断
+                    GetWindowRect(hWnd, out RECT r);
+                    if (r.Width > 0 && r.Height > 0)
+                    {
+                        handles.Add(hWnd);
+                    }
+                }
+                return true;
+            }, IntPtr.Zero);
+            return handles;
+        }
     }
 }

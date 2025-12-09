@@ -14,10 +14,9 @@ namespace AppFreezer
         public AppSettings Settings { get; private set; }
         private string _jsonPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "settings.json");
 
-        // 存储正在显示的覆盖窗口：Key是App的ExePath
-        private Dictionary<string, OverlayForm> _activeOverlays = new Dictionary<string, OverlayForm>();
+        // Key: App.ExePath, Value: List of Overlays (该程序产生的所有遮罩窗口)
+        private Dictionary<string, List<OverlayForm>> _activeOverlays = new Dictionary<string, List<OverlayForm>>();
 
-        // 状态变更事件，用于通知UI刷新
         public event Action<TargetApp> AppStateChanged;
 
         public CoreManager()
@@ -32,11 +31,9 @@ namespace AppFreezer
                 try
                 {
                     Settings = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(_jsonPath));
-                    Console.WriteLine("[Settings] 配置已加载。");
                 }
-                catch (Exception ex)
+                catch
                 {
-                    Console.WriteLine($"[Settings] 加载配置失败: {ex.Message}");
                     Settings = new AppSettings();
                 }
             }
@@ -52,206 +49,171 @@ namespace AppFreezer
             {
                 var json = JsonSerializer.Serialize(Settings, new JsonSerializerOptions { WriteIndented = true });
                 File.WriteAllText(_jsonPath, json);
-                Console.WriteLine("[Settings] 配置已保存。");
             }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"[Settings] 保存配置失败: {ex.Message}");
-            }
+            catch { }
         }
 
-        // 核心：冻结操作
+        // 辅助：根据路径获取所有正在运行的相关进程
+        private List<Process> GetProcessesByPath(string exePath)
+        {
+            string targetName = Path.GetFileNameWithoutExtension(exePath);
+            var candidates = Process.GetProcessesByName(targetName);
+            var results = new List<Process>();
+
+            foreach (var p in candidates)
+            {
+                try
+                {
+                    // 严格比对路径，防止同名不同目录的程序误伤
+                    if (p.MainModule != null &&
+                        string.Equals(p.MainModule.FileName, exePath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        results.Add(p);
+                    }
+                }
+                catch
+                {
+                    // 权限不足或其他原因无法读取路径的，忽略
+                }
+            }
+            return results;
+        }
+
         public void FreezeApp(TargetApp app)
         {
-            Console.WriteLine($"[Core] 尝试冻结: {app.AppName} (PID: {app.ProcessId})");
+            Console.WriteLine($"[Core] 尝试冻结: {app.AppName}");
 
             if (_activeOverlays.ContainsKey(app.ExePath))
             {
-                Console.WriteLine($"[Core] 跳过：{app.AppName} 已经在冻结列表中。");
+                Console.WriteLine("[Core] 已经在冻结列表中，跳过。");
                 return;
             }
 
             try
             {
-                Process p;
-                try
+                // 1. 找到该程序对应的所有进程
+                var processes = GetProcessesByPath(app.ExePath);
+                if (processes.Count == 0)
                 {
-                    p = Process.GetProcessById(app.ProcessId);
-                }
-                catch
-                {
-                    Console.WriteLine($"[Core] 无法找到进程 PID {app.ProcessId}，尝试通过路径查找...");
-                    var candidates = Process.GetProcessesByName(Path.GetFileNameWithoutExtension(app.ExePath));
-                    if (candidates.Length > 0)
-                    {
-                        p = candidates[0];
-                        app.ProcessId = p.Id;
-                        Console.WriteLine($"[Core] 已更新 PID 为 {p.Id}");
-                    }
-                    else
-                    {
-                        Console.WriteLine("[Core] 进程未运行，无法冻结。");
-                        app.IsFrozen = false;
-                        AppStateChanged?.Invoke(app); // 通知UI更新状态
-                        return;
-                    }
-                }
-
-                IntPtr hWnd = p.MainWindowHandle;
-                if (hWnd == IntPtr.Zero)
-                {
-                    Console.WriteLine("[Core] 该进程没有主窗口句柄，无法截图/冻结。");
+                    Console.WriteLine("[Core] 未找到运行中的进程。");
+                    app.IsFrozen = false;
+                    AppStateChanged?.Invoke(app);
                     return;
                 }
 
-                // 1. 获取窗口尺寸
-                NativeHelper.GetWindowRect(hWnd, out NativeHelper.RECT rect);
-                if (rect.Width <= 0 || rect.Height <= 0)
-                {
-                    Console.WriteLine("[Core] 窗口尺寸无效。");
-                    return;
-                }
+                var overlays = new List<OverlayForm>();
 
-                // 2. 截图 (修改：使用 PrintWindow 实现后台/遮挡截图)
-                Bitmap bmp = new Bitmap(rect.Width, rect.Height);
-                using (Graphics g = Graphics.FromImage(bmp))
+                // 2. 遍历所有进程，找到所有可见窗口，生成遮罩
+                foreach (var p in processes)
                 {
-                    // 获取 Graphics 的设备上下文 (HDC)
-                    IntPtr hdc = g.GetHdc();
-                    try
+                    var windows = NativeHelper.GetVisibleWindowsForProcess(p.Id);
+                    foreach (var hWnd in windows)
                     {
-                        // 优先尝试 PW_RENDERFULLCONTENT (0x02)，支持 Chrome/Electron 等现代应用后台截图
-                        bool success = NativeHelper.PrintWindow(hWnd, hdc, NativeHelper.PW_RENDERFULLCONTENT);
-                        if (!success)
+                        NativeHelper.GetWindowRect(hWnd, out NativeHelper.RECT rect);
+                        if (rect.Width <= 0 || rect.Height <= 0) continue;
+
+                        // 截图
+                        Bitmap bmp = new Bitmap(rect.Width, rect.Height);
+                        using (Graphics g = Graphics.FromImage(bmp))
                         {
-                            // 如果失败，尝试标准模式 (0)
-                            NativeHelper.PrintWindow(hWnd, hdc, 0);
+                            IntPtr hdc = g.GetHdc();
+                            try
+                            {
+                                bool success = NativeHelper.PrintWindow(hWnd, hdc, NativeHelper.PW_RENDERFULLCONTENT);
+                                if (!success) NativeHelper.PrintWindow(hWnd, hdc, 0);
+                            }
+                            finally
+                            {
+                                g.ReleaseHdc(hdc);
+                            }
                         }
-                    }
-                    finally
-                    {
-                        // 必须释放 HDC
-                        g.ReleaseHdc(hdc);
+
+                        // 隐藏原窗口
+                        NativeHelper.ShowWindow(hWnd, NativeHelper.SW_HIDE);
+
+                        // 创建遮罩
+                        var overlay = new OverlayForm(app, bmp, hWnd, UnfreezeApp);
+                        overlay.Location = new Point(rect.Left, rect.Top);
+                        overlay.Size = new Size(rect.Width, rect.Height);
+                        overlay.Show();
+                        overlays.Add(overlay);
                     }
                 }
-                Console.WriteLine("[Core] 截图完成 (后台模式)。");
 
-                // 3. 隐藏原窗口
-                NativeHelper.ShowWindow(hWnd, NativeHelper.SW_HIDE);
-
-                // 4. 挂起进程
-                NativeHelper.NtSuspendProcess(p.Handle);
-                Console.WriteLine("[Core] 进程已挂起 (NtSuspendProcess)。");
-
-                if (Settings.FreezeChildProcesses)
+                // 3. 记录遮罩列表
+                if (overlays.Count > 0)
                 {
-                    SuspendChildProcesses(app.ProcessId);
+                    _activeOverlays[app.ExePath] = overlays;
                 }
 
-                // 5. 显示替代窗口
-                var overlay = new OverlayForm(app, bmp, UnfreezeApp);
-                overlay.Location = new Point(rect.Left, rect.Top);
-                overlay.Size = new Size(rect.Width, rect.Height);
-                overlay.Show();
-
-                _activeOverlays[app.ExePath] = overlay;
+                // 4. 挂起所有进程
+                foreach (var p in processes)
+                {
+                    NativeHelper.NtSuspendProcess(p.Handle);
+                }
 
                 app.IsFrozen = true;
-                app.OriginalWindowHandle = hWnd;
-
-                // 触发事件通知UI
                 AppStateChanged?.Invoke(app);
-
-                Console.WriteLine($"[Core] {app.AppName} 冻结成功。");
+                Console.WriteLine($"[Core] {app.AppName} 冻结成功，共 {overlays.Count} 个窗口。");
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[Core] 冻结异常: {ex.Message}");
+                Console.WriteLine($"[Core] 冻结失败: {ex.Message}");
                 MessageBox.Show($"冻结失败: {ex.Message}");
-                app.IsFrozen = false;
-                AppStateChanged?.Invoke(app);
+                UnfreezeApp(app); // 尝试回滚
             }
         }
 
-        // 核心：解冻操作
         public void UnfreezeApp(TargetApp app)
         {
             Console.WriteLine($"[Core] 尝试解冻: {app.AppName}");
 
-            if (!_activeOverlays.ContainsKey(app.ExePath) && !app.IsFrozen)
+            // 1. 恢复进程（必须先根据路径找进程，因为PID可能在，但句柄可能变，不过挂起状态下通常PID不变）
+            // 注意：因为进程挂起了，GetProcessesByName 可能依然有效，但需要确保能获取 Handle
+            var processes = GetProcessesByPath(app.ExePath);
+            foreach (var p in processes)
             {
-                Console.WriteLine("[Core] 未处于冻结状态，跳过解冻。");
-                return;
+                try
+                {
+                    NativeHelper.NtResumeProcess(p.Handle);
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[Core] 恢复进程 {p.Id} 失败: {ex.Message}");
+                }
             }
 
-            try
+            // 2. 恢复窗口显示 & 位置
+            if (_activeOverlays.ContainsKey(app.ExePath))
             {
-                // 获取覆盖窗口对象以便读取当前位置（在关闭之前）
-                OverlayForm overlay = null;
-                if (_activeOverlays.ContainsKey(app.ExePath))
+                var overlays = _activeOverlays[app.ExePath];
+                foreach (var overlay in overlays)
                 {
-                    overlay = _activeOverlays[app.ExePath];
+                    try
+                    {
+                        IntPtr originalHwnd = overlay.OriginalWindowHandle;
+
+                        // 恢复窗口可见
+                        NativeHelper.ShowWindow(originalHwnd, NativeHelper.SW_SHOW);
+
+                        // 应用 Overlay 的新位置到原窗口
+                        // 如果 Overlay 移动了，将新坐标赋给原窗口
+                        NativeHelper.SetWindowPos(originalHwnd, (IntPtr)0,
+                            overlay.Location.X, overlay.Location.Y, 0, 0,
+                            NativeHelper.SWP_NOSIZE | NativeHelper.SWP_NOZORDER | NativeHelper.SWP_SHOWWINDOW);
+
+                        // 关闭遮罩
+                        if (!overlay.IsDisposed) overlay.Close();
+                    }
+                    catch { }
                 }
-
-                Process p = Process.GetProcessById(app.ProcessId);
-
-                // 1. 恢复进程
-                NativeHelper.NtResumeProcess(p.Handle);
-                Console.WriteLine("[Core] 进程已恢复 (NtResumeProcess)。");
-
-                if (Settings.FreezeChildProcesses)
-                {
-                    ResumeChildProcesses(app.ProcessId);
-                }
-
-                // 2. 恢复窗口显示
-                NativeHelper.ShowWindow(app.OriginalWindowHandle, NativeHelper.SW_SHOW);
-
-                // 3. 恢复位置 (修改：读取 Overlay 拖动后的位置，并应用到原窗口)
-                // 默认使用原窗口位置，如果 overlay 存在则使用 overlay 的位置
-                int targetX = 0, targetY = 0;
-                uint flags = NativeHelper.SWP_SHOWWINDOW | NativeHelper.SWP_NOSIZE;
-
-                if (overlay != null)
-                {
-                    targetX = overlay.Location.X;
-                    targetY = overlay.Location.Y;
-                    // 注意：这里去掉了 SWP_NOMOVE (0x0002)，允许移动窗口
-                }
-                else
-                {
-                    // 如果找不到 overlay，则不移动窗口
-                    flags |= NativeHelper.SWP_NOMOVE;
-                }
-
-                NativeHelper.SetWindowPos(app.OriginalWindowHandle, (IntPtr)0, targetX, targetY, 0, 0, flags);
-
-                // 4. 关闭覆盖层
-                if (overlay != null)
-                {
-                    if (!overlay.IsDisposed) overlay.Close();
-                    _activeOverlays.Remove(app.ExePath);
-                }
-
-                app.IsFrozen = false;
-                app.LastActiveTime = DateTime.Now;
-
-                // 触发事件通知UI
-                AppStateChanged?.Invoke(app);
-
-                Console.WriteLine($"[Core] {app.AppName} 解冻成功。");
+                _activeOverlays.Remove(app.ExePath);
             }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"[Core] 解冻异常 (可能是进程已结束): {ex.Message}");
-                app.IsFrozen = false;
-                if (_activeOverlays.ContainsKey(app.ExePath))
-                {
-                    _activeOverlays[app.ExePath].Close();
-                    _activeOverlays.Remove(app.ExePath);
-                }
-                AppStateChanged?.Invoke(app);
-            }
+
+            app.IsFrozen = false;
+            app.LastActiveTime = DateTime.Now;
+            AppStateChanged?.Invoke(app);
+            Console.WriteLine($"[Core] {app.AppName} 解冻完成。");
         }
 
         public void RestoreAll()
@@ -259,21 +221,12 @@ namespace AppFreezer
             Console.WriteLine("[Core] 执行 RestoreAll...");
             if (Settings?.Whitelist == null) return;
 
-            foreach (var app in Settings.Whitelist.Where(a => a.IsFrozen))
+            // 遍历所有被标记为冻结的 App 进行解冻
+            // 使用 ToList 避免在遍历修改集合时报错
+            foreach (var app in Settings.Whitelist.Where(a => a.IsFrozen).ToList())
             {
                 UnfreezeApp(app);
             }
-        }
-
-        private void SuspendChildProcesses(int pid)
-        {
-            Console.WriteLine($"[Core] 挂起子进程 (父PID: {pid})...");
-            // 此处需要实现递归查找子进程逻辑，通常使用 ManagementObjectSearcher
-        }
-
-        private void ResumeChildProcesses(int pid)
-        {
-            Console.WriteLine($"[Core] 恢复子进程 (父PID: {pid})...");
         }
     }
 }

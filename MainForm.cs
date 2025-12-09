@@ -18,29 +18,18 @@ namespace AppFreezer
             _core = new CoreManager();
             InitGrid();
 
-            // 监听核心状态变更事件，实现界面自动刷新（修复勾选框不同步问题）
             _core.AppStateChanged += (app) =>
             {
-                if (this.InvokeRequired)
-                {
-                    this.Invoke(new Action(RefreshGrid));
-                }
-                else
-                {
-                    RefreshGrid();
-                }
+                if (this.InvokeRequired) this.Invoke(new Action(RefreshGrid));
+                else RefreshGrid();
             };
 
-            // 注册全局快捷键 (Ctrl + ~)
-            bool hkSuccess = NativeHelper.RegisterHotKey(this.Handle, HOTKEY_ID, (uint)_core.Settings.HotkeyModifier, (uint)_core.Settings.HotkeyKey);
-            Console.WriteLine($"[Main] 注册快捷键结果: {hkSuccess}");
+            NativeHelper.RegisterHotKey(this.Handle, HOTKEY_ID, (uint)_core.Settings.HotkeyModifier, (uint)_core.Settings.HotkeyKey);
 
             timerCheck.Start();
 
-            // 拦截右键退出
             this.FormClosing += MainForm_FormClosing;
             exitMenuItem.Click += (s, e) => {
-                Console.WriteLine("[Main] 用户点击托盘退出");
                 _core.RestoreAll();
                 Application.Exit();
             };
@@ -51,7 +40,6 @@ namespace AppFreezer
             dgvList.AutoGenerateColumns = false;
             dgvList.AllowUserToAddRows = false;
 
-            // 列定义
             dgvList.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "程序名称", DataPropertyName = "AppName", ReadOnly = true });
             dgvList.Columns.Add(new DataGridViewCheckBoxColumn { HeaderText = "冻结状态", DataPropertyName = "IsFrozen" });
             dgvList.Columns.Add(new DataGridViewCheckBoxColumn { HeaderText = "自动冻结", DataPropertyName = "AutoFreeze" });
@@ -74,33 +62,18 @@ namespace AppFreezer
             if (e.RowIndex < 0) return;
             var app = _core.Settings.Whitelist[e.RowIndex];
 
-            // 删除按钮
             if (dgvList.Columns[e.ColumnIndex] is DataGridViewButtonColumn)
             {
-                Console.WriteLine($"[UI] 用户删除: {app.AppName}");
                 if (app.IsFrozen) _core.UnfreezeApp(app);
                 _core.Settings.Whitelist.RemoveAt(e.RowIndex);
                 RefreshGrid();
                 _core.SaveSettings();
             }
-            // 冻结状态切换 (复选框)
-            else if (e.ColumnIndex == 1) // Column 1 是 IsFrozen
+            else if (e.ColumnIndex == 1)
             {
-                // 提交编辑，将状态同步到 app 对象
                 dgvList.CommitEdit(DataGridViewDataErrorContexts.Commit);
-
-                Console.WriteLine($"[UI] 点击状态切换: {app.AppName} -> {(app.IsFrozen ? "冻结" : "解冻")}");
-
-                if (app.IsFrozen)
-                {
-                    _core.FreezeApp(app);
-                }
-                else
-                {
-                    _core.UnfreezeApp(app);
-                }
-
-                // 表格刷新交由 AppStateChanged 事件处理，这里不需要强制 Refresh
+                if (app.IsFrozen) _core.FreezeApp(app);
+                else _core.UnfreezeApp(app);
             }
         }
 
@@ -115,12 +88,10 @@ namespace AppFreezer
             bs?.ResetBindings(false);
         }
 
-        // 全局消息循环监听快捷键
         protected override void WndProc(ref Message m)
         {
-            if (m.Msg == 0x0312 && m.WParam.ToInt32() == HOTKEY_ID) // WM_HOTKEY
+            if (m.Msg == 0x0312 && m.WParam.ToInt32() == HOTKEY_ID)
             {
-                Console.WriteLine("[Main] 快捷键触发");
                 AddNewAppFromForeground();
             }
             base.WndProc(ref m);
@@ -134,24 +105,19 @@ namespace AppFreezer
             try
             {
                 Process p = Process.GetProcessById((int)pid);
+                // 确保获取主模块路径（可能需要管理员权限）
                 string path = p.MainModule.FileName;
 
-                // 排除自己和系统组件
-                if (path == Application.ExecutablePath || path.ToLower().Contains("windows\\system32"))
-                {
-                    Console.WriteLine($"[Main] 忽略系统或自身进程: {path}");
-                    return;
-                }
+                if (path == Application.ExecutablePath || path.ToLower().Contains("windows\\system32")) return;
 
-                if (!_core.Settings.Whitelist.Any(a => a.ExePath == path))
+                // 检查是否已存在
+                if (!_core.Settings.Whitelist.Any(a => a.ExePath.Equals(path, StringComparison.OrdinalIgnoreCase)))
                 {
-                    string processName = Path.GetFileName(path);
-
+                    string processName = Path.GetFileName(path); // 也可以用 p.ProcessName
                     var newApp = new TargetApp
                     {
-                        AppName = processName,
-                        ExePath = path,
-                        ProcessId = (int)pid,
+                        AppName = processName, // 显示名称
+                        ExePath = path,        // 唯一ID
                         LastActiveTime = DateTime.Now,
                         IsFrozen = false,
                         TimeoutSeconds = 30
@@ -159,48 +125,58 @@ namespace AppFreezer
                     _core.Settings.Whitelist.Add(newApp);
                     RefreshGrid();
                     _core.SaveSettings();
-
-                    Console.WriteLine($"[Main] 添加新程序: {processName}");
-                    notifyIcon1.ShowBalloonTip(1000, "添加成功", $"{newApp.AppName} 已加入白名单", ToolTipIcon.Info);
-                }
-                else
-                {
-                    Console.WriteLine("[Main] 程序已存在于列表中");
+                    notifyIcon1.ShowBalloonTip(1000, "添加成功", $"{newApp.AppName} 已加入", ToolTipIcon.Info);
                 }
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[Main] 添加程序失败: {ex.Message}");
+                Console.WriteLine($"[Main] 添加失败: {ex.Message}");
             }
         }
 
-        // 定时检查：检测前台窗口和超时
         private void timerCheck_Tick(object sender, EventArgs e)
         {
+            // 获取当前前台窗口
             IntPtr fgWin = NativeHelper.GetForegroundWindow();
-            NativeHelper.GetWindowThreadProcessId(fgWin, out uint fgPid);
+            if (fgWin == IntPtr.Zero) return;
 
+            NativeHelper.GetWindowThreadProcessId(fgWin, out uint fgPid);
+            string fgPath = string.Empty;
+
+            try
+            {
+                Process p = Process.GetProcessById((int)fgPid);
+                if (p != null && p.MainModule != null)
+                {
+                    fgPath = p.MainModule.FileName;
+                }
+            }
+            catch { /* 忽略无法获取路径的系统进程 */ }
+
+            if (string.IsNullOrEmpty(fgPath)) return;
+
+            // 遍历白名单进行逻辑判断
             foreach (var app in _core.Settings.Whitelist.ToList())
             {
-                // 如果该APP是前台
-                if (app.ProcessId == fgPid)
+                // 1. 如果该App是当前前台
+                if (string.Equals(app.ExePath, fgPath, StringComparison.OrdinalIgnoreCase))
                 {
                     app.LastActiveTime = DateTime.Now;
+
+                    // 如果它被标记为冻结（理论上冻结后不会成为前台，除非用户手动解冻或点击了任务栏）
+                    // 这里的逻辑是：如果用户通过其他方式切回了窗口，我们更新状态
                     if (app.IsFrozen)
                     {
-                        Console.WriteLine($"[Auto] 检测到冻结程序 {app.AppName} 变为前台，自动解冻。");
                         _core.UnfreezeApp(app);
-                        // RefreshGrid 由事件触发
                     }
                 }
-                // 如果APP不是前台，且开启了自动冻结
+                // 2. 如果该App不是前台，且开启了自动冻结
                 else if (!app.IsFrozen && app.AutoFreeze)
                 {
                     if ((DateTime.Now - app.LastActiveTime).TotalSeconds > app.TimeoutSeconds)
                     {
-                        Console.WriteLine($"[Auto] {app.AppName} 后台超时，自动冻结。");
+                        Console.WriteLine($"[Auto] {app.AppName} 超时自动冻结");
                         _core.FreezeApp(app);
-                        // RefreshGrid 由事件触发
                     }
                 }
             }
@@ -212,7 +188,6 @@ namespace AppFreezer
             {
                 e.Cancel = true;
                 this.Hide();
-                Console.WriteLine("[Main] 窗口隐藏到托盘");
             }
         }
     }
