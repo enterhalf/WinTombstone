@@ -15,6 +15,11 @@ namespace AppFreezer
         // 新增：用于在执行手动操作后暂时忽略定时器检查，防止“秒解冻”
         private DateTime _ignoreTimerUntil = DateTime.MinValue;
 
+        // 新增：用于拖拽排序的变量
+        private Rectangle _dragBoxFromMouseDown;
+        private int _rowIndexFromMouseDown;
+        private int _rowIndexOfItemUnderMouseToDrop;
+
         public MainForm()
         {
             InitializeComponent();
@@ -32,16 +37,27 @@ namespace AppFreezer
             timerCheck.Start();
 
             this.FormClosing += MainForm_FormClosing;
+
+            // 绑定菜单退出事件
             exitMenuItem.Click += (s, e) => {
                 _core.RestoreAll();
                 Application.Exit();
             };
+
+            // 新增：绑定托盘点击事件（修复点击小图标不弹出的问题）
+            notifyIcon1.MouseClick += NotifyIcon1_MouseClick;
+
+            // 新增：一键解冻按钮事件
+            btnUnfreezeAll.Click += BtnUnfreezeAll_Click;
         }
 
         private void InitGrid()
         {
             dgvList.AutoGenerateColumns = false;
             dgvList.AllowUserToAddRows = false;
+
+            // 新增：开启拖拽支持
+            dgvList.AllowDrop = true;
 
             dgvList.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "程序名称", DataPropertyName = "AppName", ReadOnly = true });
             dgvList.Columns.Add(new DataGridViewCheckBoxColumn { HeaderText = "冻结状态", DataPropertyName = "IsFrozen" });
@@ -58,7 +74,94 @@ namespace AppFreezer
 
             dgvList.CellContentClick += DgvList_CellContentClick;
             dgvList.CellValueChanged += DgvList_CellValueChanged;
+
+            // 新增：绑定拖拽相关事件
+            dgvList.MouseMove += DgvList_MouseMove;
+            dgvList.MouseDown += DgvList_MouseDown;
+            dgvList.DragOver += DgvList_DragOver;
+            dgvList.DragDrop += DgvList_DragDrop;
         }
+
+        // --- 新增：托盘图标点击处理 ---
+        private void NotifyIcon1_MouseClick(object sender, MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left)
+            {
+                this.Show();
+                this.WindowState = FormWindowState.Normal;
+                this.Activate();
+            }
+        }
+
+        // --- 新增：一键全部解冻 ---
+        private void BtnUnfreezeAll_Click(object sender, EventArgs e)
+        {
+            SetFreezeCooldown(2); // 防止解冻后立刻被定时器判定冻结
+            _core.RestoreAll();
+            RefreshGrid();
+            _core.SaveSettings();
+            MessageBox.Show("已执行全部解冻。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+
+        // --- 新增：拖拽排序逻辑开始 ---
+        private void DgvList_MouseMove(object sender, MouseEventArgs e)
+        {
+            if ((e.Button & MouseButtons.Left) == MouseButtons.Left)
+            {
+                // 如果鼠标移动超过了拖拽矩形区域，则开始拖拽
+                if (_dragBoxFromMouseDown != Rectangle.Empty && !_dragBoxFromMouseDown.Contains(e.X, e.Y))
+                {
+                    dgvList.DoDragDrop(dgvList.Rows[_rowIndexFromMouseDown], DragDropEffects.Move);
+                }
+            }
+        }
+
+        private void DgvList_MouseDown(object sender, MouseEventArgs e)
+        {
+            // 获取鼠标下的行索引
+            _rowIndexFromMouseDown = dgvList.HitTest(e.X, e.Y).RowIndex;
+
+            if (_rowIndexFromMouseDown != -1)
+            {
+                // 记住拖拽起始位置，设置一个敏感区域
+                Size dragSize = SystemInformation.DragSize;
+                _dragBoxFromMouseDown = new Rectangle(new Point(e.X - (dragSize.Width / 2), e.Y - (dragSize.Height / 2)), dragSize);
+            }
+            else
+            {
+                _dragBoxFromMouseDown = Rectangle.Empty;
+            }
+        }
+
+        private void DgvList_DragOver(object sender, DragEventArgs e)
+        {
+            e.Effect = DragDropEffects.Move;
+        }
+
+        private void DgvList_DragDrop(object sender, DragEventArgs e)
+        {
+            // 获取屏幕坐标转换为客户端坐标
+            Point clientPoint = dgvList.PointToClient(new Point(e.X, e.Y));
+
+            // 获取目标行索引
+            _rowIndexOfItemUnderMouseToDrop = dgvList.HitTest(clientPoint.X, clientPoint.Y).RowIndex;
+
+            // 如果拖到了有效行，且不是同一行
+            if (_rowIndexOfItemUnderMouseToDrop != -1 && _rowIndexFromMouseDown != -1 && _rowIndexFromMouseDown != _rowIndexOfItemUnderMouseToDrop)
+            {
+                var list = _core.Settings.Whitelist;
+                var item = list[_rowIndexFromMouseDown];
+
+                // 移动数据
+                list.RemoveAt(_rowIndexFromMouseDown);
+                list.Insert(_rowIndexOfItemUnderMouseToDrop, item);
+
+                // 刷新显示并保存
+                RefreshGrid();
+                _core.SaveSettings();
+            }
+        }
+        // --- 拖拽排序逻辑结束 ---
 
         private void DgvList_CellContentClick(object sender, DataGridViewCellEventArgs e)
         {
@@ -106,7 +209,6 @@ namespace AppFreezer
             base.WndProc(ref m);
         }
 
-        // 辅助方法：设置定时器冷静期（秒）
         private void SetFreezeCooldown(double seconds)
         {
             _ignoreTimerUntil = DateTime.Now.AddSeconds(seconds);
@@ -124,14 +226,11 @@ namespace AppFreezer
                 Process p = Process.GetProcessById((int)pid);
                 string path = p.MainModule.FileName;
 
-                // 过滤自身和系统敏感进程
                 if (path == Application.ExecutablePath ||
                     path.ToLower().Contains("windows\\system32") ||
                     path.ToLower().Contains("explorer.exe"))
                     return;
 
-                // 核心修复：在这里设置冷静期
-                // 因为我们即将冻结当前前台窗口，如果不暂停定时器，定时器会发现"它是前台且被冻结"，然后立刻执行解冻
                 SetFreezeCooldown(2.0);
 
                 var existingApp = _core.Settings.Whitelist.FirstOrDefault(a => a.ExePath.Equals(path, StringComparison.OrdinalIgnoreCase));
@@ -156,7 +255,6 @@ namespace AppFreezer
                 }
                 else
                 {
-                    // 如果已存在但未冻结，则冻结
                     if (!existingApp.IsFrozen)
                     {
                         _core.FreezeApp(existingApp);
@@ -171,10 +269,8 @@ namespace AppFreezer
 
         private void timerCheck_Tick(object sender, EventArgs e)
         {
-            // 核心修复：如果处于冷静期，直接跳过本次检查
             if (DateTime.Now < _ignoreTimerUntil) return;
 
-            // 获取当前前台窗口
             IntPtr fgWin = NativeHelper.GetForegroundWindow();
             if (fgWin == IntPtr.Zero) return;
 
@@ -193,28 +289,21 @@ namespace AppFreezer
 
             if (string.IsNullOrEmpty(fgPath)) return;
 
-            // 遍历判断
             foreach (var app in _core.Settings.Whitelist.ToList())
             {
-                // 1. 如果该 App 是当前前台
                 if (string.Equals(app.ExePath, fgPath, StringComparison.OrdinalIgnoreCase))
                 {
                     app.LastActiveTime = DateTime.Now;
 
-                    // 这里的逻辑原本是：如果你手动切回了被冻结的程序，程序会自动感知并更新状态为解冻。
-                    // 之前的BUG就是因为冻结动作还没完全生效（窗口还没彻底隐藏），这里就误判了。
-                    // 加上 _ignoreTimerUntil 后，这里就安全了。
                     if (app.IsFrozen)
                     {
                         _core.UnfreezeApp(app);
                     }
                 }
-                // 2. 自动冻结逻辑
                 else if (!app.IsFrozen && app.AutoFreeze)
                 {
                     if ((DateTime.Now - app.LastActiveTime).TotalSeconds > app.TimeoutSeconds)
                     {
-                        // 自动冻结也加个保护，虽然不是必须，但以防万一
                         SetFreezeCooldown(1.0);
                         Console.WriteLine($"[Auto] {app.AppName} 超时自动冻结");
                         _core.FreezeApp(app);
