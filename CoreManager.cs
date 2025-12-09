@@ -17,7 +17,7 @@ namespace AppFreezer
         // 存储正在显示的覆盖窗口：Key是App的ExePath
         private Dictionary<string, OverlayForm> _activeOverlays = new Dictionary<string, OverlayForm>();
 
-        // 新增：状态变更事件，用于通知UI刷新
+        // 状态变更事件，用于通知UI刷新
         public event Action<TargetApp> AppStateChanged;
 
         public CoreManager()
@@ -104,7 +104,7 @@ namespace AppFreezer
                     return;
                 }
 
-                // 1. 截图
+                // 1. 获取窗口尺寸
                 NativeHelper.GetWindowRect(hWnd, out NativeHelper.RECT rect);
                 if (rect.Width <= 0 || rect.Height <= 0)
                 {
@@ -112,17 +112,34 @@ namespace AppFreezer
                     return;
                 }
 
+                // 2. 截图 (修改：使用 PrintWindow 实现后台/遮挡截图)
                 Bitmap bmp = new Bitmap(rect.Width, rect.Height);
                 using (Graphics g = Graphics.FromImage(bmp))
                 {
-                    g.CopyFromScreen(rect.Left, rect.Top, 0, 0, new Size(rect.Width, rect.Height));
+                    // 获取 Graphics 的设备上下文 (HDC)
+                    IntPtr hdc = g.GetHdc();
+                    try
+                    {
+                        // 优先尝试 PW_RENDERFULLCONTENT (0x02)，支持 Chrome/Electron 等现代应用后台截图
+                        bool success = NativeHelper.PrintWindow(hWnd, hdc, NativeHelper.PW_RENDERFULLCONTENT);
+                        if (!success)
+                        {
+                            // 如果失败，尝试标准模式 (0)
+                            NativeHelper.PrintWindow(hWnd, hdc, 0);
+                        }
+                    }
+                    finally
+                    {
+                        // 必须释放 HDC
+                        g.ReleaseHdc(hdc);
+                    }
                 }
-                Console.WriteLine("[Core] 截图完成。");
+                Console.WriteLine("[Core] 截图完成 (后台模式)。");
 
-                // 2. 隐藏原窗口
+                // 3. 隐藏原窗口
                 NativeHelper.ShowWindow(hWnd, NativeHelper.SW_HIDE);
 
-                // 3. 挂起进程
+                // 4. 挂起进程
                 NativeHelper.NtSuspendProcess(p.Handle);
                 Console.WriteLine("[Core] 进程已挂起 (NtSuspendProcess)。");
 
@@ -131,7 +148,7 @@ namespace AppFreezer
                     SuspendChildProcesses(app.ProcessId);
                 }
 
-                // 4. 显示替代窗口
+                // 5. 显示替代窗口
                 var overlay = new OverlayForm(app, bmp, UnfreezeApp);
                 overlay.Location = new Point(rect.Left, rect.Top);
                 overlay.Size = new Size(rect.Width, rect.Height);
@@ -169,6 +186,13 @@ namespace AppFreezer
 
             try
             {
+                // 获取覆盖窗口对象以便读取当前位置（在关闭之前）
+                OverlayForm overlay = null;
+                if (_activeOverlays.ContainsKey(app.ExePath))
+                {
+                    overlay = _activeOverlays[app.ExePath];
+                }
+
                 Process p = Process.GetProcessById(app.ProcessId);
 
                 // 1. 恢复进程
@@ -183,13 +207,28 @@ namespace AppFreezer
                 // 2. 恢复窗口显示
                 NativeHelper.ShowWindow(app.OriginalWindowHandle, NativeHelper.SW_SHOW);
 
-                // 3. 确保原窗口回到最前
-                NativeHelper.SetWindowPos(app.OriginalWindowHandle, (IntPtr)0, 0, 0, 0, 0, NativeHelper.SWP_SHOWWINDOW | 0x0001 | 0x0002);
+                // 3. 恢复位置 (修改：读取 Overlay 拖动后的位置，并应用到原窗口)
+                // 默认使用原窗口位置，如果 overlay 存在则使用 overlay 的位置
+                int targetX = 0, targetY = 0;
+                uint flags = NativeHelper.SWP_SHOWWINDOW | NativeHelper.SWP_NOSIZE;
+
+                if (overlay != null)
+                {
+                    targetX = overlay.Location.X;
+                    targetY = overlay.Location.Y;
+                    // 注意：这里去掉了 SWP_NOMOVE (0x0002)，允许移动窗口
+                }
+                else
+                {
+                    // 如果找不到 overlay，则不移动窗口
+                    flags |= NativeHelper.SWP_NOMOVE;
+                }
+
+                NativeHelper.SetWindowPos(app.OriginalWindowHandle, (IntPtr)0, targetX, targetY, 0, 0, flags);
 
                 // 4. 关闭覆盖层
-                if (_activeOverlays.ContainsKey(app.ExePath))
+                if (overlay != null)
                 {
-                    var overlay = _activeOverlays[app.ExePath];
                     if (!overlay.IsDisposed) overlay.Close();
                     _activeOverlays.Remove(app.ExePath);
                 }
@@ -229,6 +268,7 @@ namespace AppFreezer
         private void SuspendChildProcesses(int pid)
         {
             Console.WriteLine($"[Core] 挂起子进程 (父PID: {pid})...");
+            // 此处需要实现递归查找子进程逻辑，通常使用 ManagementObjectSearcher
         }
 
         private void ResumeChildProcesses(int pid)
