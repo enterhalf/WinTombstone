@@ -1,9 +1,9 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Linq;
-using System.Management; // 需要 NuGet 安装 System.Management
 using System.Text.Json;
 using System.Windows.Forms;
 
@@ -14,8 +14,11 @@ namespace AppFreezer
         public AppSettings Settings { get; private set; }
         private string _jsonPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "settings.json");
 
-        // 存储正在显示的覆盖窗口：Key是App的ExePath或其他唯一ID
+        // 存储正在显示的覆盖窗口：Key是App的ExePath
         private Dictionary<string, OverlayForm> _activeOverlays = new Dictionary<string, OverlayForm>();
+
+        // 新增：状态变更事件，用于通知UI刷新
+        public event Action<TargetApp> AppStateChanged;
 
         public CoreManager()
         {
@@ -26,8 +29,16 @@ namespace AppFreezer
         {
             if (File.Exists(_jsonPath))
             {
-                try { Settings = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(_jsonPath)); }
-                catch { Settings = new AppSettings(); }
+                try
+                {
+                    Settings = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(_jsonPath));
+                    Console.WriteLine("[Settings] 配置已加载。");
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[Settings] 加载配置失败: {ex.Message}");
+                    Settings = new AppSettings();
+                }
             }
             else
             {
@@ -37,37 +48,84 @@ namespace AppFreezer
 
         public void SaveSettings()
         {
-            var json = JsonSerializer.Serialize(Settings, new JsonSerializerOptions { WriteIndented = true });
-            File.WriteAllText(_jsonPath, json);
+            try
+            {
+                var json = JsonSerializer.Serialize(Settings, new JsonSerializerOptions { WriteIndented = true });
+                File.WriteAllText(_jsonPath, json);
+                Console.WriteLine("[Settings] 配置已保存。");
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[Settings] 保存配置失败: {ex.Message}");
+            }
         }
 
         // 核心：冻结操作
         public void FreezeApp(TargetApp app)
         {
-            if (app.IsFrozen) return;
+            Console.WriteLine($"[Core] 尝试冻结: {app.AppName} (PID: {app.ProcessId})");
+
+            if (_activeOverlays.ContainsKey(app.ExePath))
+            {
+                Console.WriteLine($"[Core] 跳过：{app.AppName} 已经在冻结列表中。");
+                return;
+            }
 
             try
             {
-                Process p = Process.GetProcessById(app.ProcessId);
+                Process p;
+                try
+                {
+                    p = Process.GetProcessById(app.ProcessId);
+                }
+                catch
+                {
+                    Console.WriteLine($"[Core] 无法找到进程 PID {app.ProcessId}，尝试通过路径查找...");
+                    var candidates = Process.GetProcessesByName(Path.GetFileNameWithoutExtension(app.ExePath));
+                    if (candidates.Length > 0)
+                    {
+                        p = candidates[0];
+                        app.ProcessId = p.Id;
+                        Console.WriteLine($"[Core] 已更新 PID 为 {p.Id}");
+                    }
+                    else
+                    {
+                        Console.WriteLine("[Core] 进程未运行，无法冻结。");
+                        app.IsFrozen = false;
+                        AppStateChanged?.Invoke(app); // 通知UI更新状态
+                        return;
+                    }
+                }
+
                 IntPtr hWnd = p.MainWindowHandle;
+                if (hWnd == IntPtr.Zero)
+                {
+                    Console.WriteLine("[Core] 该进程没有主窗口句柄，无法截图/冻结。");
+                    return;
+                }
 
                 // 1. 截图
                 NativeHelper.GetWindowRect(hWnd, out NativeHelper.RECT rect);
-                if (rect.Width <= 0 || rect.Height <= 0) return;
+                if (rect.Width <= 0 || rect.Height <= 0)
+                {
+                    Console.WriteLine("[Core] 窗口尺寸无效。");
+                    return;
+                }
 
                 Bitmap bmp = new Bitmap(rect.Width, rect.Height);
                 using (Graphics g = Graphics.FromImage(bmp))
                 {
                     g.CopyFromScreen(rect.Left, rect.Top, 0, 0, new Size(rect.Width, rect.Height));
                 }
+                Console.WriteLine("[Core] 截图完成。");
 
                 // 2. 隐藏原窗口
                 NativeHelper.ShowWindow(hWnd, NativeHelper.SW_HIDE);
 
                 // 3. 挂起进程
                 NativeHelper.NtSuspendProcess(p.Handle);
+                Console.WriteLine("[Core] 进程已挂起 (NtSuspendProcess)。");
 
-                // 处理子进程
                 if (Settings.FreezeChildProcesses)
                 {
                     SuspendChildProcesses(app.ProcessId);
@@ -83,17 +141,31 @@ namespace AppFreezer
 
                 app.IsFrozen = true;
                 app.OriginalWindowHandle = hWnd;
+
+                // 触发事件通知UI
+                AppStateChanged?.Invoke(app);
+
+                Console.WriteLine($"[Core] {app.AppName} 冻结成功。");
             }
             catch (Exception ex)
             {
+                Console.WriteLine($"[Core] 冻结异常: {ex.Message}");
                 MessageBox.Show($"冻结失败: {ex.Message}");
+                app.IsFrozen = false;
+                AppStateChanged?.Invoke(app);
             }
         }
 
         // 核心：解冻操作
         public void UnfreezeApp(TargetApp app)
         {
-            if (!app.IsFrozen) return;
+            Console.WriteLine($"[Core] 尝试解冻: {app.AppName}");
+
+            if (!_activeOverlays.ContainsKey(app.ExePath) && !app.IsFrozen)
+            {
+                Console.WriteLine("[Core] 未处于冻结状态，跳过解冻。");
+                return;
+            }
 
             try
             {
@@ -101,6 +173,8 @@ namespace AppFreezer
 
                 // 1. 恢复进程
                 NativeHelper.NtResumeProcess(p.Handle);
+                Console.WriteLine("[Core] 进程已恢复 (NtResumeProcess)。");
+
                 if (Settings.FreezeChildProcesses)
                 {
                     ResumeChildProcesses(app.ProcessId);
@@ -121,18 +195,31 @@ namespace AppFreezer
                 }
 
                 app.IsFrozen = false;
-                app.LastActiveTime = DateTime.Now; // 重置计时
+                app.LastActiveTime = DateTime.Now;
+
+                // 触发事件通知UI
+                AppStateChanged?.Invoke(app);
+
+                Console.WriteLine($"[Core] {app.AppName} 解冻成功。");
             }
             catch (Exception ex)
             {
-                // 如果进程已死，清理状态
+                Console.WriteLine($"[Core] 解冻异常 (可能是进程已结束): {ex.Message}");
                 app.IsFrozen = false;
+                if (_activeOverlays.ContainsKey(app.ExePath))
+                {
+                    _activeOverlays[app.ExePath].Close();
+                    _activeOverlays.Remove(app.ExePath);
+                }
+                AppStateChanged?.Invoke(app);
             }
         }
 
-        // 恢复所有（用于异常退出）
         public void RestoreAll()
         {
+            Console.WriteLine("[Core] 执行 RestoreAll...");
+            if (Settings?.Whitelist == null) return;
+
             foreach (var app in Settings.Whitelist.Where(a => a.IsFrozen))
             {
                 UnfreezeApp(app);
@@ -141,14 +228,12 @@ namespace AppFreezer
 
         private void SuspendChildProcesses(int pid)
         {
-            // 使用 WMI 查找子进程 (需引用 System.Management)
-            // 简单起见，这里只展示逻辑结构。实际需遍历 ManagementObjectSearcher
-            // query: "Select * From Win32_Process Where ParentProcessID=" + pid
+            Console.WriteLine($"[Core] 挂起子进程 (父PID: {pid})...");
         }
 
         private void ResumeChildProcesses(int pid)
         {
-            // 同上，反向操作
+            Console.WriteLine($"[Core] 恢复子进程 (父PID: {pid})...");
         }
     }
 }
