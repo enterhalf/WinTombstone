@@ -19,6 +19,18 @@ namespace WinTombstone
         // Key: App.ExePath, Value: List of Overlays
         private readonly Dictionary<string, List<OverlayForm>> _activeOverlays = new Dictionary<string, List<OverlayForm>>();
 
+        // 系统核心进程黑名单（硬编码，不可在UI删除）
+        public static readonly List<string> SystemBlacklist = new List<string>
+        {
+            "explorer.exe",
+            "taskmgr.exe",
+            "wintombstone.exe",
+            "searchui.exe",
+            "searchapp.exe",
+            "shellexperiencehost.exe",
+            "lockapp.exe"
+        };
+
         public event Action<TargetApp> AppStateChanged;
 
         public CoreManager()
@@ -36,11 +48,20 @@ namespace WinTombstone
                     {
                         string json = File.ReadAllText(_jsonPath);
                         Settings = JsonSerializer.Deserialize<AppSettings>(json) ?? new AppSettings();
-                        return;
                     }
-                    catch { /* 忽略损坏的配置 */ }
+                    catch { Settings = new AppSettings(); }
                 }
-                Settings = new AppSettings();
+                else
+                {
+                    Settings = new AppSettings();
+                }
+
+                // 确保语言设置有效
+                if (string.IsNullOrEmpty(Settings.Language)) Settings.Language = "CN";
+                Localization.CurrentLanguage = Settings.Language;
+
+                // 初始化默认黑名单到用户配置（如果为空）
+                if (Settings.Blacklist == null) Settings.Blacklist = new List<string>();
             }
         }
 
@@ -50,6 +71,7 @@ namespace WinTombstone
             {
                 try
                 {
+                    Settings.Language = Localization.CurrentLanguage;
                     var json = JsonSerializer.Serialize(Settings, new JsonSerializerOptions { WriteIndented = true });
                     File.WriteAllText(_jsonPath, json);
                 }
@@ -57,15 +79,32 @@ namespace WinTombstone
             }
         }
 
+        /// <summary>
+        /// 检查是否在黑名单中（包含系统硬编码和用户自定义）
+        /// </summary>
+        public bool IsBlacklisted(string exeName)
+        {
+            string name = Path.GetFileName(exeName).ToLower(); // 确保有扩展名
+            if (SystemBlacklist.Contains(name)) return true;
+            if (Settings.Blacklist.Any(b => b.Equals(name, StringComparison.OrdinalIgnoreCase))) return true;
+            return false;
+        }
+
         public void FreezeApp(TargetApp app)
         {
             Console.WriteLine($"[Core] 尝试冻结: {app.AppName}");
+
+            // 安全检查：如果应用在黑名单中，强制移除并解冻
+            if (IsBlacklisted(app.ExePath) || IsBlacklisted(app.AppName + ".exe"))
+            {
+                UnfreezeApp(app);
+                return;
+            }
 
             if (_activeOverlays.ContainsKey(app.ExePath)) return;
 
             try
             {
-                // 获取进程树
                 var processes = GetProcessesByPath(app.ExePath);
 
                 if (processes.Count == 0)
@@ -74,15 +113,12 @@ namespace WinTombstone
                     return;
                 }
 
-                // 为所有相关进程生成遮罩
                 var overlays = GenerateOverlaysForProcesses(app, processes);
-
                 if (overlays.Count > 0)
                 {
                     _activeOverlays[app.ExePath] = overlays;
                 }
 
-                // 挂起所有进程
                 foreach (var p in processes)
                 {
                     try
@@ -90,16 +126,15 @@ namespace WinTombstone
                         if (!p.HasExited)
                             NativeHelper.NtSuspendProcess(p.Handle);
                     }
-                    catch { /* 进程可能已退出或无权限 */ }
+                    catch { }
                 }
 
                 UpdateAppState(app, true);
-                Console.WriteLine($"[Core] {app.AppName} 冻结成功，涉及 {processes.Count} 个进程，{overlays.Count} 个窗口。");
             }
             catch (Exception ex)
             {
                 Console.WriteLine($"[Core] 冻结失败: {ex.Message}");
-                UnfreezeApp(app); // 回滚
+                UnfreezeApp(app);
             }
         }
 
@@ -107,7 +142,6 @@ namespace WinTombstone
         {
             Console.WriteLine($"[Core] 尝试解冻: {app.AppName}");
 
-            // 1. 恢复进程树
             var processes = GetProcessesByPath(app.ExePath);
             foreach (var p in processes)
             {
@@ -116,10 +150,9 @@ namespace WinTombstone
                     if (!p.HasExited)
                         NativeHelper.NtResumeProcess(p.Handle);
                 }
-                catch { /* 忽略无效句柄 */ }
+                catch { }
             }
 
-            // 2. 恢复窗口并关闭遮罩
             if (_activeOverlays.TryGetValue(app.ExePath, out var overlays))
             {
                 foreach (var overlay in overlays)
@@ -151,20 +184,15 @@ namespace WinTombstone
                 try
                 {
                     if (p.HasExited) continue;
-
                     var windows = NativeHelper.GetVisibleWindowsForProcess(p.Id);
                     foreach (var hWnd in windows)
                     {
                         if (!NativeHelper.IsTaskbarWindow(hWnd)) continue;
-
                         NativeHelper.GetWindowRect(hWnd, out NativeHelper.RECT rect);
                         if (rect.Width <= 0 || rect.Height <= 0) continue;
 
                         var overlay = CreateOverlayForWindow(app, hWnd, rect);
-                        if (overlay != null)
-                        {
-                            overlays.Add(overlay);
-                        }
+                        if (overlay != null) overlays.Add(overlay);
                     }
                 }
                 catch { }
@@ -175,8 +203,6 @@ namespace WinTombstone
         private OverlayForm CreateOverlayForWindow(TargetApp app, IntPtr hWnd, NativeHelper.RECT rect)
         {
             IntPtr hPrev = NativeHelper.GetWindow(hWnd, NativeHelper.GW_HWNDPREV);
-
-            // 截图
             Bitmap bmp = new Bitmap(rect.Width, rect.Height);
             using (Graphics g = Graphics.FromImage(bmp))
             {
@@ -184,17 +210,13 @@ namespace WinTombstone
                 try
                 {
                     if (!NativeHelper.PrintWindow(hWnd, hdc, NativeHelper.PW_RENDERFULLCONTENT))
-                    {
                         NativeHelper.PrintWindow(hWnd, hdc, 0);
-                    }
                 }
                 finally { g.ReleaseHdc(hdc); }
             }
 
-            // 隐藏原窗口
             NativeHelper.ShowWindow(hWnd, NativeHelper.SW_HIDE);
 
-            // 创建并显示遮罩，传递保存设置的回调
             var overlay = new OverlayForm(app, bmp, hWnd, UnfreezeApp, SaveSettings)
             {
                 Location = new Point(rect.Left, rect.Top),
@@ -202,13 +224,11 @@ namespace WinTombstone
             };
 
             overlay.Show();
-
             if (hPrev != IntPtr.Zero)
             {
                 NativeHelper.SetWindowPos(overlay.Handle, hPrev, 0, 0, 0, 0,
                     NativeHelper.SWP_NOMOVE | NativeHelper.SWP_NOSIZE | NativeHelper.SWP_NOACTIVATE);
             }
-
             return overlay;
         }
 
@@ -218,11 +238,9 @@ namespace WinTombstone
             {
                 IntPtr originalHwnd = overlay.OriginalWindowHandle;
                 NativeHelper.ShowWindow(originalHwnd, NativeHelper.SW_SHOW);
-
                 NativeHelper.SetWindowPos(originalHwnd, IntPtr.Zero,
                     overlay.Location.X, overlay.Location.Y, 0, 0,
                     NativeHelper.SWP_NOSIZE | NativeHelper.SWP_NOZORDER | NativeHelper.SWP_SHOWWINDOW | NativeHelper.SWP_NOACTIVATE);
-
                 overlay.Close();
             }
             catch { }
@@ -259,10 +277,7 @@ namespace WinTombstone
                 {
                     foreach (var childId in children)
                     {
-                        if (allPids.Add(childId))
-                        {
-                            pidsToProcess.Enqueue(childId);
-                        }
+                        if (allPids.Add(childId)) pidsToProcess.Enqueue(childId);
                     }
                 }
             }
@@ -276,7 +291,6 @@ namespace WinTombstone
                 }
                 catch { }
             }
-
             return result;
         }
     }
