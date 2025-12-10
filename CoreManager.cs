@@ -62,6 +62,16 @@ namespace WinTombstone
 
                 // 初始化默认黑名单到用户配置（如果为空）
                 if (Settings.Blacklist == null) Settings.Blacklist = new List<string>();
+
+                // 优化：启动时检测实际进程状态，同步 IsFrozen
+                // 因为 IsFrozen 不再保存到 JSON，所以需要根据系统实际情况判断
+                if (Settings.Whitelist != null)
+                {
+                    foreach (var app in Settings.Whitelist)
+                    {
+                        app.IsFrozen = CheckIfAppIsActuallySuspended(app);
+                    }
+                }
             }
         }
 
@@ -77,6 +87,26 @@ namespace WinTombstone
                 }
                 catch { }
             }
+        }
+
+        /// <summary>
+        /// 检查应用下的进程是否处于挂起状态，用于启动时初始化状态
+        /// </summary>
+        private bool CheckIfAppIsActuallySuspended(TargetApp app)
+        {
+            try
+            {
+                var processes = GetProcessesByPath(app.ExePath);
+                if (processes.Count == 0) return false;
+
+                // 只要发现有一个相关进程被挂起，就认为该应用处于冻结状态
+                foreach (var p in processes)
+                {
+                    if (IsProcessSuspended(p)) return true;
+                }
+            }
+            catch { }
+            return false;
         }
 
         /// <summary>

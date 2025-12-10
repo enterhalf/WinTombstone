@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Text.Json.Serialization; // 新增引用
 
 namespace WinTombstone
 {
@@ -24,11 +25,15 @@ namespace WinTombstone
     {
         public string ExePath { get; set; }
         public string AppName { get; set; }
+
+        // 修改：添加 JsonIgnore，使其不保存到 settings.json，只在内存中维护
+        [JsonIgnore]
         public bool IsFrozen { get; set; } = false;
+
         public bool AutoFreeze { get; set; } = false;
         public int TimeoutSeconds { get; set; } = 30;
 
-        [System.Text.Json.Serialization.JsonIgnore]
+        [JsonIgnore]
         public DateTime LastActiveTime { get; set; } = DateTime.Now;
     }
 }
