@@ -27,6 +27,7 @@
             this.exitMenuItem = new System.Windows.Forms.ToolStripMenuItem();
             this.timerCheck = new System.Windows.Forms.Timer(this.components);
             this.pnlTop = new System.Windows.Forms.Panel();
+            this.btnSettings = new System.Windows.Forms.Button();
             this.btnHelp = new System.Windows.Forms.Button();
             this.btnUnfreezeAll = new System.Windows.Forms.Button();
             ((System.ComponentModel.ISupportInitialize)(this.dgvList)).BeginInit();
@@ -46,12 +47,12 @@
             this.dgvList.ColumnHeadersHeightSizeMode = System.Windows.Forms.DataGridViewColumnHeadersHeightSizeMode.AutoSize;
             this.dgvList.ContextMenuStrip = this.cmsMain;
             this.dgvList.Dock = System.Windows.Forms.DockStyle.Fill;
-            this.dgvList.Location = new System.Drawing.Point(0, 40);
+            this.dgvList.Location = new System.Drawing.Point(0, 50);
             this.dgvList.MultiSelect = false;
             this.dgvList.Name = "dgvList";
             this.dgvList.RowHeadersVisible = false;
             this.dgvList.SelectionMode = System.Windows.Forms.DataGridViewSelectionMode.FullRowSelect;
-            this.dgvList.Size = new System.Drawing.Size(800, 410);
+            this.dgvList.Size = new System.Drawing.Size(800, 400);
             this.dgvList.TabIndex = 1;
             // 
             // cmsMain
@@ -101,21 +102,32 @@
             // 
             // pnlTop
             // 
+            this.pnlTop.Controls.Add(this.btnSettings);
             this.pnlTop.Controls.Add(this.btnHelp);
             this.pnlTop.Controls.Add(this.btnUnfreezeAll);
             this.pnlTop.Dock = System.Windows.Forms.DockStyle.Top;
             this.pnlTop.Location = new System.Drawing.Point(0, 0);
             this.pnlTop.Name = "pnlTop";
             this.pnlTop.Padding = new System.Windows.Forms.Padding(10);
-            this.pnlTop.Size = new System.Drawing.Size(800, 40);
+            this.pnlTop.Size = new System.Drawing.Size(800, 50);
             this.pnlTop.TabIndex = 0;
+            // 
+            // btnSettings
+            // 
+            this.btnSettings.Dock = System.Windows.Forms.DockStyle.Right;
+            this.btnSettings.Location = new System.Drawing.Point(640, 10);
+            this.btnSettings.Name = "btnSettings";
+            this.btnSettings.Size = new System.Drawing.Size(75, 30);
+            this.btnSettings.TabIndex = 2;
+            this.btnSettings.Text = "设置";
+            this.btnSettings.UseVisualStyleBackColor = true;
             // 
             // btnHelp
             // 
             this.btnHelp.Dock = System.Windows.Forms.DockStyle.Right;
             this.btnHelp.Location = new System.Drawing.Point(715, 10);
             this.btnHelp.Name = "btnHelp";
-            this.btnHelp.Size = new System.Drawing.Size(75, 20);
+            this.btnHelp.Size = new System.Drawing.Size(75, 30);
             this.btnHelp.TabIndex = 1;
             this.btnHelp.Text = "说明";
             this.btnHelp.UseVisualStyleBackColor = true;
@@ -125,7 +137,7 @@
             this.btnUnfreezeAll.Dock = System.Windows.Forms.DockStyle.Left;
             this.btnUnfreezeAll.Location = new System.Drawing.Point(10, 10);
             this.btnUnfreezeAll.Name = "btnUnfreezeAll";
-            this.btnUnfreezeAll.Size = new System.Drawing.Size(120, 20);
+            this.btnUnfreezeAll.Size = new System.Drawing.Size(120, 30);
             this.btnUnfreezeAll.TabIndex = 0;
             this.btnUnfreezeAll.Text = "一键全部解冻";
             this.btnUnfreezeAll.UseVisualStyleBackColor = true;
@@ -162,5 +174,6 @@
         private System.Windows.Forms.Button btnHelp;
         private System.Windows.Forms.ContextMenuStrip cmsMain;
         private System.Windows.Forms.ToolStripMenuItem settingsMenuItemMain;
+        private System.Windows.Forms.Button btnSettings;
     }
 }

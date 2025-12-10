@@ -121,6 +121,7 @@ namespace WinTombstone
 
             btnUnfreezeAll.Text = Localization.Get("UnfreezeAll");
             btnHelp.Text = Localization.Get("Help");
+            btnSettings.Text = Localization.Get("Settings"); // 新增：设置按钮文本
 
             settingsMenuItemMain.Text = Localization.Get("Settings");
             settingsMenuItemTray.Text = Localization.Get("Settings");
@@ -162,9 +163,10 @@ namespace WinTombstone
 
             exitMenuItem.Click += (s, e) => { _core.RestoreAll(); Application.Exit(); };
 
-            // 绑定设置菜单
+            // 绑定设置菜单和按钮
             settingsMenuItemMain.Click += OpenSettings;
             settingsMenuItemTray.Click += OpenSettings;
+            btnSettings.Click += OpenSettings; // 新增：绑定主界面设置按钮
 
             // 绑定说明按钮
             btnHelp.Click += (s, e) => MessageBox.Show(Localization.Get("HelpContent"), Localization.Get("HelpTitle"), MessageBoxButtons.OK, MessageBoxIcon.Information);
