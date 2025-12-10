@@ -1,4 +1,5 @@
-﻿using System;
+﻿using Microsoft.Win32;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -20,7 +21,7 @@ namespace WinTombstone
         public MainForm()
         {
             InitializeComponent();
-            InitializeCustomIcon(); // 生成并设置黑白雪花图标
+            InitializeCustomIcon(); // 初始化图标并监听主题变化
 
             _core = new CoreManager();
             InitGrid();
@@ -31,7 +32,26 @@ namespace WinTombstone
 
         private void InitializeCustomIcon()
         {
-            // 动态绘制一个黑白的雪花图标，不依赖外部文件
+            // 首次设置图标
+            UpdateThemedIcon();
+
+            // 监听系统显示设置更改（如切换深色/浅色模式）
+            SystemEvents.UserPreferenceChanged += (s, e) =>
+            {
+                if (e.Category == UserPreferenceCategory.General)
+                {
+                    // 在 UI 线程更新图标
+                    BeginInvoke(new Action(UpdateThemedIcon));
+                }
+            };
+        }
+
+        private void UpdateThemedIcon()
+        {
+            bool isDark = IsSystemDarkMode();
+            Color iconColor = isDark ? Color.White : Color.Black;
+
+            // 动态绘制雪花图标
             using (Bitmap bmp = new Bitmap(32, 32))
             using (Graphics g = Graphics.FromImage(bmp))
             {
@@ -39,17 +59,52 @@ namespace WinTombstone
                 g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias;
                 g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.HighQuality;
 
-                // 绘制黑色雪花
                 using (Font f = new Font("Segoe UI Emoji", 20, FontStyle.Bold))
+                using (Brush b = new SolidBrush(iconColor))
                 {
                     // 居中绘制
                     var size = g.MeasureString("❄", f);
-                    g.DrawString("❄", f, Brushes.Black, (32 - size.Width) / 2, (32 - size.Height) / 2);
+                    g.DrawString("❄", f, b, (32 - size.Width) / 2, (32 - size.Height) / 2);
                 }
 
-                this.Icon = Icon.FromHandle(bmp.GetHicon());
-                notifyIcon1.Icon = this.Icon;
+                // 清理旧图标以防内存泄漏（虽然 .NET 会处理，但显式替换更好）
+                var oldIcon = this.Icon;
+
+                // 设置新图标
+                Icon newIcon = Icon.FromHandle(bmp.GetHicon());
+                this.Icon = newIcon;
+                notifyIcon1.Icon = newIcon;
+
+                if (oldIcon != null && oldIcon != newIcon)
+                {
+                    oldIcon.Dispose();
+                }
             }
+        }
+
+        private bool IsSystemDarkMode()
+        {
+            try
+            {
+                // 读取注册表判断系统是否使用深色模式
+                // SystemUsesLightTheme: 0 = Dark (Taskbar is dark), 1 = Light
+                const string keyName = @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+                object value = Registry.GetValue(keyName, "SystemUsesLightTheme", null);
+
+                // 如果读取不到 SystemUsesLightTheme，尝试 AppsUseLightTheme
+                if (value == null)
+                {
+                    value = Registry.GetValue(keyName, "AppsUseLightTheme", 1);
+                }
+
+                if (value is int intVal)
+                {
+                    return intVal == 0; // 0 表示深色模式
+                }
+            }
+            catch { }
+
+            return false; // 默认浅色模式（黑色图标）
         }
 
         private void InitGrid()
