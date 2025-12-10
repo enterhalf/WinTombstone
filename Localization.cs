@@ -26,7 +26,7 @@ namespace WinTombstone
                     { "MsgAddSuccess", "添加成功" },
                     { "MsgOpDone", "操作完成" },
                     { "MsgAllRestored", "已执行全部解冻。" },
-                    { "HelpContent", "使用说明：\n1. 按下快捷键（默认 Ctrl+~）将当前前台窗口加入列表并生成冻结窗口。\n2. 冻结窗口双击右下角可快捷切换自动冻结开关。\n3. “自动冻结”可在程序转入后台一段时间后自动冻结。\n4. 右键点击界面或托盘图标可进入设置。" },
+                    { "HelpContent", "使用说明：\n1. 按下快捷键（默认 Ctrl+~）将前台窗口加入列表并生成冻结窗口。\n2. 单击冻结窗口恢复进程；双击右下角可快捷切换自动冻结开关。\n3. 自动冻结功能可在程序转入后台一段时间后自动冻结。" },
                     { "HelpTitle", "WinTombstone 说明" },
                     // Settings Form
                     { "SetTitle", "设置" },
@@ -60,7 +60,7 @@ namespace WinTombstone
                     { "MsgAddSuccess", "Added" },
                     { "MsgOpDone", "Done" },
                     { "MsgAllRestored", "All apps restored." },
-                    { "HelpContent", "Instructions:\n1. Press the shortcut key (default Ctrl+~) to add the current foreground window to the list and generate a frozen window.\n2. Double-click the bottom-right corner of the frozen window to quickly toggle the auto-freeze switch.\n3. \"Auto Freeze\" will automatically freeze the program after it has been in the background for a while.\n4. Right-click the interface or tray icon to enter settings." },
+                    { "HelpContent", "Instructions:\n1. Press the shortcut (default Ctrl+~) to add the foreground window to the list and generate a frozen window.\n2. Single-click the frozen window to resume the process; double-click the bottom right corner to quickly toggle the auto-freeze switch.\n3. The auto-freeze function can automatically freeze the program after it has been in the background for a period of time." },
                     { "HelpTitle", "About WinTombstone" },
                     // Settings Form
                     { "SetTitle", "Settings" },

@@ -113,6 +113,26 @@ namespace WinTombstone
                     return;
                 }
 
+                // 修复：检查是否已经被其他程序冻结
+                // 如果已冻结，直接 PrintWindow 会导致本程序卡死（等待目标窗口响应超时）
+                bool isExternallySuspended = false;
+                foreach (var p in processes)
+                {
+                    if (IsProcessSuspended(p))
+                    {
+                        isExternallySuspended = true;
+                        break;
+                    }
+                }
+
+                if (isExternallySuspended)
+                {
+                    Console.WriteLine($"[Core] 检测到 {app.AppName} 已处于被挂起状态，跳过截图与操作，同步状态。");
+                    // 直接标记为冻结状态，不生成遮罩（无法截图），不再次调用 NtSuspendProcess
+                    UpdateAppState(app, true);
+                    return;
+                }
+
                 var overlays = GenerateOverlaysForProcesses(app, processes);
                 if (overlays.Count > 0)
                 {
@@ -209,6 +229,8 @@ namespace WinTombstone
                 IntPtr hdc = g.GetHdc();
                 try
                 {
+                    // 注意：如果窗口已挂起，PrintWindow 会导致卡死。
+                    // 必须在上层逻辑（FreezeApp）确保进程未挂起。
                     if (!NativeHelper.PrintWindow(hWnd, hdc, NativeHelper.PW_RENDERFULLCONTENT))
                         NativeHelper.PrintWindow(hWnd, hdc, 0);
                 }
@@ -292,6 +314,31 @@ namespace WinTombstone
                 catch { }
             }
             return result;
+        }
+
+        /// <summary>
+        /// 检查进程是否处于挂起状态 (WaitReason.Suspended)
+        /// </summary>
+        private bool IsProcessSuspended(Process process)
+        {
+            try
+            {
+                process.Refresh();
+                // 遍历线程，只要发现有线程是因为 Suspended 而等待，通常意味着进程被挂起了
+                foreach (ProcessThread thread in process.Threads)
+                {
+                    if (thread.ThreadState == System.Diagnostics.ThreadState.Wait &&
+                        thread.WaitReason == ThreadWaitReason.Suspended)
+                    {
+                        return true;
+                    }
+                }
+            }
+            catch
+            {
+                // 权限不足或进程退出时可能会异常，默认视为未挂起
+            }
+            return false;
         }
     }
 }
