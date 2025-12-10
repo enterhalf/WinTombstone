@@ -1,9 +1,8 @@
 ﻿using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Runtime.InteropServices;
 
-namespace AppFreezer
+namespace WinTombstone
 {
     public static class NativeHelper
     {
@@ -20,7 +19,7 @@ namespace AppFreezer
         public const int SW_HIDE = 0;
         public const int SW_SHOW = 5;
 
-        // ================== 进程树查找 (新增部分) ==================
+        // ================== 进程树查找 ==================
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
 
@@ -52,9 +51,6 @@ namespace AppFreezer
             public string szExeFile;
         }
 
-        /// <summary>
-        /// 获取系统中所有进程的父子关系映射 (ParentPID -> List of ChildPIDs)
-        /// </summary>
         public static Dictionary<int, List<int>> GetProcessParentChildrenMap()
         {
             var map = new Dictionary<int, List<int>>();

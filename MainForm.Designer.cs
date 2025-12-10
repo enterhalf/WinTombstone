@@ -1,16 +1,9 @@
-﻿namespace AppFreezer
+﻿namespace WinTombstone
 {
     partial class MainForm
     {
-        /// <summary>
-        ///  Required designer variable.
-        /// </summary>
         private System.ComponentModel.IContainer components = null;
 
-        /// <summary>
-        ///  Clean up any resources being used.
-        /// </summary>
-        /// <param name="disposing">true if managed resources should be disposed; otherwise, false.</param>
         protected override void Dispose(bool disposing)
         {
             if (disposing && (components != null))
@@ -22,10 +15,6 @@
 
         #region Windows Form Designer generated code
 
-        /// <summary>
-        ///  Required method for Designer support - do not modify
-        ///  the contents of this method with the code editor.
-        /// </summary>
         private void InitializeComponent()
         {
             this.components = new System.ComponentModel.Container();
@@ -51,7 +40,7 @@
             this.dgvList.BorderStyle = System.Windows.Forms.BorderStyle.None;
             this.dgvList.ColumnHeadersHeightSizeMode = System.Windows.Forms.DataGridViewColumnHeadersHeightSizeMode.AutoSize;
             this.dgvList.Dock = System.Windows.Forms.DockStyle.Fill;
-            this.dgvList.Location = new System.Drawing.Point(0, 40); // 调整位置以适应顶部面板
+            this.dgvList.Location = new System.Drawing.Point(0, 40);
             this.dgvList.MultiSelect = false;
             this.dgvList.Name = "dgvList";
             this.dgvList.RowHeadersVisible = false;
@@ -62,8 +51,7 @@
             // notifyIcon1
             // 
             this.notifyIcon1.ContextMenuStrip = this.cmsTray;
-            this.notifyIcon1.Icon = System.Drawing.SystemIcons.Application;
-            this.notifyIcon1.Text = "AppFreezer";
+            this.notifyIcon1.Text = "WinTombstone";
             this.notifyIcon1.Visible = true;
             // 
             // cmsTray
@@ -114,7 +102,7 @@
             this.Controls.Add(this.pnlTop);
             this.Name = "MainForm";
             this.StartPosition = System.Windows.Forms.FormStartPosition.CenterScreen;
-            this.Text = "AppFreezer - 自动挂起工具";
+            this.Text = "Win墓碑 WinTombstone";
             ((System.ComponentModel.ISupportInitialize)(this.dgvList)).EndInit();
             this.cmsTray.ResumeLayout(false);
             this.pnlTop.ResumeLayout(false);

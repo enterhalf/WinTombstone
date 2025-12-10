@@ -1,4 +1,4 @@
-using System;
+Ôªøusing System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -6,7 +6,7 @@ using System.IO;
 using System.Linq;
 using System.Windows.Forms;
 
-namespace AppFreezer
+namespace WinTombstone
 {
     public partial class MainForm : Form
     {
@@ -14,18 +14,42 @@ namespace AppFreezer
         private const int HOTKEY_ID = 9000;
         private DateTime _ignoreTimerUntil = DateTime.MinValue;
 
-        // Õœ◊ß≈≈–Úœ‡πÿ
         private Rectangle _dragBox;
         private int _dragRowIndex = -1;
 
         public MainForm()
         {
             InitializeComponent();
+            InitializeCustomIcon(); // ÁîüÊàêÂπ∂ËÆæÁΩÆÈªëÁôΩÈõ™Ëä±ÂõæÊ†á
+
             _core = new CoreManager();
             InitGrid();
             InitEvents();
 
             NativeHelper.RegisterHotKey(this.Handle, HOTKEY_ID, (uint)_core.Settings.HotkeyModifier, (uint)_core.Settings.HotkeyKey);
+        }
+
+        private void InitializeCustomIcon()
+        {
+            // Âä®ÊÄÅÁªòÂà∂‰∏Ä‰∏™ÈªëÁôΩÁöÑÈõ™Ëä±ÂõæÊ†áÔºå‰∏ç‰æùËµñÂ§ñÈÉ®Êñá‰ª∂
+            using (Bitmap bmp = new Bitmap(32, 32))
+            using (Graphics g = Graphics.FromImage(bmp))
+            {
+                g.Clear(Color.Transparent);
+                g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias;
+                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.HighQuality;
+
+                // ÁªòÂà∂ÈªëËâ≤Èõ™Ëä±
+                using (Font f = new Font("Segoe UI Emoji", 20, FontStyle.Bold))
+                {
+                    // Â±Ö‰∏≠ÁªòÂà∂
+                    var size = g.MeasureString("‚ùÑ", f);
+                    g.DrawString("‚ùÑ", f, Brushes.Black, (32 - size.Width) / 2, (32 - size.Height) / 2);
+                }
+
+                this.Icon = Icon.FromHandle(bmp.GetHicon());
+                notifyIcon1.Icon = this.Icon;
+            }
         }
 
         private void InitGrid()
@@ -34,15 +58,15 @@ namespace AppFreezer
             dgvList.AllowUserToAddRows = false;
             dgvList.AllowDrop = true;
 
-            dgvList.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "≥Ã–Ú√˚≥∆", DataPropertyName = "AppName", ReadOnly = true });
-            dgvList.Columns.Add(new DataGridViewCheckBoxColumn { HeaderText = "∂≥Ω·◊¥Ã¨", DataPropertyName = "IsFrozen" });
-            dgvList.Columns.Add(new DataGridViewCheckBoxColumn { HeaderText = "◊‘∂Ø∂≥Ω·", DataPropertyName = "AutoFreeze" });
-            dgvList.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "≥¨ ±(√Î)", DataPropertyName = "TimeoutSeconds" });
+            dgvList.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Á®ãÂ∫èÂêçÁß∞", DataPropertyName = "AppName", ReadOnly = true });
+            dgvList.Columns.Add(new DataGridViewCheckBoxColumn { HeaderText = "ÂÜªÁªìÁä∂ÊÄÅ", DataPropertyName = "IsFrozen" });
+            dgvList.Columns.Add(new DataGridViewCheckBoxColumn { HeaderText = "Ëá™Âä®ÂÜªÁªì", DataPropertyName = "AutoFreeze" });
+            dgvList.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Ë∂ÖÊó∂(Áßí)", DataPropertyName = "TimeoutSeconds" });
 
             var btnDel = new DataGridViewButtonColumn
             {
-                HeaderText = "≤Ÿ◊˜",
-                Text = "…æ≥˝",
+                HeaderText = "Êìç‰Ωú",
+                Text = "Âà†Èô§",
                 UseColumnTextForButtonValue = true
             };
             dgvList.Columns.Add(btnDel);
@@ -58,17 +82,14 @@ namespace AppFreezer
                 BeginInvoke(new Action(RefreshGrid));
             };
 
-            // Grid Events
             dgvList.CellContentClick += DgvList_CellContentClick;
             dgvList.CellValueChanged += (s, e) => _core.SaveSettings();
 
-            // Drag & Drop
             dgvList.MouseMove += DgvList_MouseMove;
             dgvList.MouseDown += DgvList_MouseDown;
             dgvList.DragOver += (s, e) => e.Effect = DragDropEffects.Move;
             dgvList.DragDrop += DgvList_DragDrop;
 
-            // Form/Tray Events
             this.FormClosing += (s, e) => {
                 if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); }
             };
@@ -84,11 +105,10 @@ namespace AppFreezer
                 _core.RestoreAll();
                 RefreshGrid();
                 _core.SaveSettings();
-                MessageBox.Show("“—÷¥––»´≤øΩ‚∂≥°£", "Ã· æ", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show("Â∑≤ÊâßË°åÂÖ®ÈÉ®Ëß£ÂÜª„ÄÇ", "ÊèêÁ§∫", MessageBoxButtons.OK, MessageBoxIcon.Information);
             };
         }
 
-        // --- Õœ◊ß≈≈–Ú¬ﬂº≠ ---
         private void DgvList_MouseDown(object sender, MouseEventArgs e)
         {
             _dragRowIndex = dgvList.HitTest(e.X, e.Y).RowIndex;
@@ -135,7 +155,7 @@ namespace AppFreezer
             if (e.RowIndex < 0) return;
             var app = _core.Settings.Whitelist[e.RowIndex];
 
-            // …æ≥˝∞¥≈•
+            // Âà†Èô§ÊåâÈíÆ
             if (dgvList.Columns[e.ColumnIndex] is DataGridViewButtonColumn)
             {
                 if (app.IsFrozen) _core.UnfreezeApp(app);
@@ -143,11 +163,11 @@ namespace AppFreezer
                 RefreshGrid();
                 _core.SaveSettings();
             }
-            // ∂≥Ω·◊¥Ã¨∏¥—°øÚ
-            else if (e.ColumnIndex == 1) // ºŸ…ËÀ˜“˝1 «∂≥Ω·◊¥Ã¨¡–
+            // ÂÜªÁªìÁä∂ÊÄÅÂ§çÈÄâÊ°Ü
+            else if (e.ColumnIndex == 1)
             {
                 dgvList.CommitEdit(DataGridViewDataErrorContexts.Commit);
-                SetFreezeCooldown(2); // ∏¯µ„ ±º‰∑¿÷π¡¢º¥±ª◊‘∂Ø¬ﬂº≠∏≤∏«
+                SetFreezeCooldown(2);
 
                 if (app.IsFrozen) _core.FreezeApp(app);
                 else _core.UnfreezeApp(app);
@@ -182,7 +202,6 @@ namespace AppFreezer
 
             if (string.IsNullOrEmpty(path)) return;
 
-            // π˝¬À◊‘…Ì∫ÕœµÕ≥πÿº¸Ω¯≥Ã
             if (path.Equals(Application.ExecutablePath, StringComparison.OrdinalIgnoreCase) ||
                 path.IndexOf("windows\\system32", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 path.IndexOf("explorer.exe", StringComparison.OrdinalIgnoreCase) >= 0)
@@ -206,7 +225,7 @@ namespace AppFreezer
                 RefreshGrid();
 
                 _core.FreezeApp(targetApp);
-                notifyIcon1.ShowBalloonTip(1000, "ÃÌº”≥…π¶", $"{targetApp.AppName} “—∂≥Ω·", ToolTipIcon.Info);
+                notifyIcon1.ShowBalloonTip(1000, "Ê∑ªÂä†ÊàêÂäü", $"{targetApp.AppName} Â∑≤ÂÜªÁªì", ToolTipIcon.Info);
             }
             else if (!targetApp.IsFrozen)
             {
@@ -223,7 +242,6 @@ namespace AppFreezer
 
             NativeHelper.GetWindowThreadProcessId(fgWin, out uint fgPid);
 
-            // ≤È’“ «∑Ò”–∆•≈‰µƒ∞◊√˚µ•”¶”√
             string fgPath = null;
             try
             {
@@ -233,7 +251,6 @@ namespace AppFreezer
 
             if (string.IsNullOrEmpty(fgPath)) return;
 
-            // ±È¿˙ºÏ≤È
             foreach (var app in _core.Settings.Whitelist)
             {
                 bool isForeground = string.Equals(app.ExePath, fgPath, StringComparison.OrdinalIgnoreCase);
@@ -241,24 +258,18 @@ namespace AppFreezer
                 if (isForeground)
                 {
                     app.LastActiveTime = DateTime.Now;
-                    // === –ﬁ∏¥µƒ∫À–ƒ¥˙¬Î ===
-                    // ÷ª”–µ±≥Ã–Ú±ª≈–∂®Œ™«∞Ã®£¨«“¥∞ø⁄»∑ µ°∞ø…º˚°± ±£¨≤≈Ω¯––◊‘∂ØΩ‚∂≥°£
-                    // ∂≥Ω·∫Û¥∞ø⁄ª·±ª“˛≤ÿ(SW_HIDE)£¨µ´œµÕ≥”– ±»‘ª·±®∏Ê∆‰Œ™«∞Ã®¥∞ø⁄(Zombie state)£¨
-                    // ¥À ± IsWindowVisible Œ™ false£¨¥”∂¯±‹√‚¥ÌŒÛΩ‚∂≥°£
                     if (app.IsFrozen && NativeHelper.IsWindowVisible(fgWin))
                     {
                         _core.UnfreezeApp(app);
                     }
-                    // =====================
                 }
                 else
                 {
-                    // Ωˆµ±ø™∆Ù◊‘∂Ø∂≥Ω·«“Œ¥∂≥Ω· ±ºÏ≤È≥¨ ±
                     if (app.AutoFreeze && !app.IsFrozen)
                     {
                         if ((DateTime.Now - app.LastActiveTime).TotalSeconds > app.TimeoutSeconds)
                         {
-                            Console.WriteLine($"[Auto] {app.AppName} ≥¨ ±");
+                            Console.WriteLine($"[Auto] {app.AppName} Ë∂ÖÊó∂");
                             SetFreezeCooldown(1.0);
                             _core.FreezeApp(app);
                         }

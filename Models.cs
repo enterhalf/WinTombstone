@@ -1,7 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 
-namespace AppFreezer
+namespace WinTombstone
 {
     public class AppSettings
     {
