@@ -7,6 +7,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Windows.Forms;
+using System.Runtime.InteropServices;
 
 namespace WinTombstone
 {
@@ -16,10 +17,8 @@ namespace WinTombstone
         private readonly string _jsonPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "settings.json");
         private readonly object _settingsLock = new object();
 
-        // Key: App.ExePath, Value: List of Overlays
         private readonly Dictionary<string, List<OverlayForm>> _activeOverlays = new Dictionary<string, List<OverlayForm>>();
 
-        // 系统核心进程黑名单（硬编码，不可在UI删除）
         public static readonly List<string> SystemBlacklist = new List<string>
         {
             "explorer.exe",
@@ -154,7 +153,6 @@ namespace WinTombstone
                     _activeOverlays[app.ExePath] = overlays;
                 }
 
-                // 1. 冻结主程序进程
                 foreach (var p in processes)
                 {
                     try
@@ -165,7 +163,6 @@ namespace WinTombstone
                     catch { }
                 }
 
-                // 2. 冻结关联程序进程
                 string mainExeName = Path.GetFileName(app.ExePath).ToLower();
                 if (Settings.LinkedApps != null && Settings.LinkedApps.ContainsKey(mainExeName))
                 {
@@ -189,7 +186,6 @@ namespace WinTombstone
         {
             Console.WriteLine($"[Core] 尝试解冻: {app.AppName}");
 
-            // 1. 解冻主程序进程
             var processes = GetProcessesByPath(app.ExePath);
             foreach (var p in processes)
             {
@@ -201,7 +197,6 @@ namespace WinTombstone
                 catch { }
             }
 
-            // 2. 解冻关联程序进程
             string mainExeName = Path.GetFileName(app.ExePath).ToLower();
             if (Settings.LinkedApps != null && Settings.LinkedApps.ContainsKey(mainExeName))
             {
@@ -212,7 +207,6 @@ namespace WinTombstone
                 }
             }
 
-            // 移除遮罩
             if (_activeOverlays.TryGetValue(app.ExePath, out var overlays))
             {
                 foreach (var overlay in overlays)
@@ -226,13 +220,9 @@ namespace WinTombstone
             UpdateAppState(app, false);
         }
 
-        /// <summary>
-        /// 根据程序名（如 back.exe）查找并挂起进程
-        /// </summary>
         private void SuspendProcessByName(string exeName)
         {
             if (string.IsNullOrWhiteSpace(exeName)) return;
-            // 安全检查：不操作黑名单程序
             if (IsBlacklisted(exeName)) return;
 
             string nameNoExt = Path.GetFileNameWithoutExtension(exeName);
@@ -245,7 +235,6 @@ namespace WinTombstone
                     {
                         if (!p.HasExited)
                         {
-                            Console.WriteLine($"[Core] 关联冻结: {p.ProcessName} (PID: {p.Id})");
                             NativeHelper.NtSuspendProcess(p.Handle);
                         }
                     }
@@ -255,9 +244,6 @@ namespace WinTombstone
             catch { }
         }
 
-        /// <summary>
-        /// 根据程序名（如 back.exe）查找并恢复进程
-        /// </summary>
         private void ResumeProcessByName(string exeName)
         {
             if (string.IsNullOrWhiteSpace(exeName)) return;
@@ -271,7 +257,6 @@ namespace WinTombstone
                     {
                         if (!p.HasExited)
                         {
-                            Console.WriteLine($"[Core] 关联解冻: {p.ProcessName} (PID: {p.Id})");
                             NativeHelper.NtResumeProcess(p.Handle);
                         }
                     }
@@ -303,10 +288,26 @@ namespace WinTombstone
                     foreach (var hWnd in windows)
                     {
                         if (!NativeHelper.IsTaskbarWindow(hWnd)) continue;
-                        NativeHelper.GetWindowRect(hWnd, out NativeHelper.RECT rect);
+
+                        NativeHelper.RECT rect;
+                        bool isMinimized = NativeHelper.IsIconic(hWnd);
+
+                        if (isMinimized)
+                        {
+                            // 获取最小化窗口的还原位置
+                            NativeHelper.WINDOWPLACEMENT placement = new NativeHelper.WINDOWPLACEMENT();
+                            placement.length = Marshal.SizeOf(placement);
+                            NativeHelper.GetWindowPlacement(hWnd, ref placement);
+                            rect = placement.rcNormalPosition;
+                        }
+                        else
+                        {
+                            NativeHelper.GetWindowRect(hWnd, out rect);
+                        }
+
                         if (rect.Width <= 0 || rect.Height <= 0) continue;
 
-                        var overlay = CreateOverlayForWindow(app, hWnd, rect);
+                        var overlay = CreateOverlayForWindow(app, hWnd, rect, isMinimized);
                         if (overlay != null) overlays.Add(overlay);
                     }
                 }
@@ -315,19 +316,24 @@ namespace WinTombstone
             return overlays;
         }
 
-        private OverlayForm CreateOverlayForWindow(TargetApp app, IntPtr hWnd, NativeHelper.RECT rect)
+        private OverlayForm CreateOverlayForWindow(TargetApp app, IntPtr hWnd, NativeHelper.RECT rect, bool isMinimized)
         {
             IntPtr hPrev = NativeHelper.GetWindow(hWnd, NativeHelper.GW_HWNDPREV);
             Bitmap bmp = new Bitmap(rect.Width, rect.Height);
-            using (Graphics g = Graphics.FromImage(bmp))
+
+            // 只有未最小化时才截图，否则保留黑底
+            if (!isMinimized)
             {
-                IntPtr hdc = g.GetHdc();
-                try
+                using (Graphics g = Graphics.FromImage(bmp))
                 {
-                    if (!NativeHelper.PrintWindow(hWnd, hdc, NativeHelper.PW_RENDERFULLCONTENT))
-                        NativeHelper.PrintWindow(hWnd, hdc, 0);
+                    IntPtr hdc = g.GetHdc();
+                    try
+                    {
+                        if (!NativeHelper.PrintWindow(hWnd, hdc, NativeHelper.PW_RENDERFULLCONTENT))
+                            NativeHelper.PrintWindow(hWnd, hdc, 0);
+                    }
+                    finally { g.ReleaseHdc(hdc); }
                 }
-                finally { g.ReleaseHdc(hdc); }
             }
 
             NativeHelper.ShowWindow(hWnd, NativeHelper.SW_HIDE);
@@ -335,11 +341,22 @@ namespace WinTombstone
             var overlay = new OverlayForm(app, bmp, hWnd, UnfreezeApp, SaveSettings)
             {
                 Location = new Point(rect.Left, rect.Top),
-                Size = new Size(rect.Width, rect.Height)
+                Size = new Size(rect.Width, rect.Height),
+                StartPosition = FormStartPosition.Manual // 确保 Location 生效
             };
 
+            if (isMinimized)
+            {
+                // 关键修改：如果是最小化的，创建 Overlay 后直接设为最小化
+                // 这样它会出现在任务栏，但不会在屏幕中间闪烁
+                overlay.WindowState = FormWindowState.Minimized;
+            }
+
             overlay.Show();
-            if (hPrev != IntPtr.Zero)
+
+            // 只有非最小化窗口才需要调整 Z 序
+            // 最小化窗口由操作系统管理任务栏堆叠，不需要手动插队
+            if (hPrev != IntPtr.Zero && !isMinimized)
             {
                 NativeHelper.SetWindowPos(overlay.Handle, hPrev, 0, 0, 0, 0,
                     NativeHelper.SWP_NOMOVE | NativeHelper.SWP_NOSIZE | NativeHelper.SWP_NOACTIVATE);
@@ -352,10 +369,24 @@ namespace WinTombstone
             try
             {
                 IntPtr originalHwnd = overlay.OriginalWindowHandle;
+
+                // 先显示窗口 (如果是最小化的，它现在是 Visible 但 Minimized)
                 NativeHelper.ShowWindow(originalHwnd, NativeHelper.SW_SHOW);
-                NativeHelper.SetWindowPos(originalHwnd, IntPtr.Zero,
-                    overlay.Location.X, overlay.Location.Y, 0, 0,
-                    NativeHelper.SWP_NOSIZE | NativeHelper.SWP_NOZORDER | NativeHelper.SWP_SHOWWINDOW | NativeHelper.SWP_NOACTIVATE);
+
+                if (NativeHelper.IsIconic(originalHwnd))
+                {
+                    // 对于之前最小化的窗口：执行还原 + 强制前台
+                    NativeHelper.ShowWindow(originalHwnd, NativeHelper.SW_RESTORE);
+                    NativeHelper.SetForegroundWindow(originalHwnd);
+                }
+                else
+                {
+                    // 对于正常的窗口：静默恢复位置
+                    NativeHelper.SetWindowPos(originalHwnd, IntPtr.Zero,
+                        overlay.Location.X, overlay.Location.Y, 0, 0,
+                        NativeHelper.SWP_NOSIZE | NativeHelper.SWP_NOZORDER | NativeHelper.SWP_SHOWWINDOW | NativeHelper.SWP_NOACTIVATE);
+                }
+
                 overlay.Close();
             }
             catch { }

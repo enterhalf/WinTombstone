@@ -16,8 +16,39 @@ namespace WinTombstone
         // ================== 窗口操作 ==================
         [DllImport("user32.dll")]
         public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+        [DllImport("user32.dll")]
+        public static extern bool IsIconic(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool GetWindowPlacement(IntPtr hWnd, ref WINDOWPLACEMENT lpwndpl);
+
         public const int SW_HIDE = 0;
         public const int SW_SHOW = 5;
+        public const int SW_RESTORE = 9;
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct WINDOWPLACEMENT
+        {
+            public int length;
+            public int flags;
+            public int showCmd;
+            public Point ptMinPosition;
+            public Point ptMaxPosition;
+            public RECT rcNormalPosition;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct Point
+        {
+            public int X;
+            public int Y;
+        }
 
         // ================== 进程树查找 ==================
         [DllImport("kernel32.dll", SetLastError = true)]
@@ -169,7 +200,9 @@ namespace WinTombstone
                 if (pid == processId && IsWindowVisible(hWnd))
                 {
                     GetWindowRect(hWnd, out RECT r);
-                    if (r.Width > 0 && r.Height > 0)
+                    // 即使 Width/Height 对于最小化窗口不准确，我们也先收集起来
+                    // 在 CoreManager 层面再具体判断 IsIconic
+                    if (r.Right - r.Left != 0 || r.Bottom - r.Top != 0)
                     {
                         handles.Add(hWnd);
                     }
