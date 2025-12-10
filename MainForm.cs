@@ -169,7 +169,7 @@ namespace WinTombstone
                 _core.RestoreAll();
                 RefreshGrid();
                 _core.SaveSettings();
-                MessageBox.Show("已执行全部解冻。", "提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                notifyIcon1.ShowBalloonTip(2000, "操作完成", "已执行全部解冻。", ToolTipIcon.Info);
             };
         }
 
