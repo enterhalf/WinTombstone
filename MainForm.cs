@@ -140,6 +140,15 @@ namespace WinTombstone
             dgvList.CellContentClick += DgvList_CellContentClick;
             dgvList.CellValueChanged += (s, e) => _core.SaveSettings();
 
+            // 修复：当复选框状态改变时立即提交，以便触发 CellValueChanged 进行保存
+            dgvList.CurrentCellDirtyStateChanged += (s, e) =>
+            {
+                if (dgvList.IsCurrentCellDirty && dgvList.CurrentCell is DataGridViewCheckBoxCell)
+                {
+                    dgvList.CommitEdit(DataGridViewDataErrorContexts.Commit);
+                }
+            };
+
             dgvList.MouseMove += DgvList_MouseMove;
             dgvList.MouseDown += DgvList_MouseDown;
             dgvList.DragOver += (s, e) => e.Effect = DragDropEffects.Move;
@@ -218,7 +227,7 @@ namespace WinTombstone
                 RefreshGrid();
                 _core.SaveSettings();
             }
-            // 冻结状态复选框
+            // 冻结状态复选框 (Index 1)
             else if (e.ColumnIndex == 1)
             {
                 dgvList.CommitEdit(DataGridViewDataErrorContexts.Commit);
