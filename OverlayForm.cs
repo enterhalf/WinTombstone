@@ -54,7 +54,7 @@ namespace AppFreezer
                 g.DrawImage(_screenshot, 0, 0, Width, Height);
 
             // 绘制半透明遮罩
-            using (var brush = new SolidBrush(Color.FromArgb(230, 200, 220, 255))) // 90% 透明度 (约230 alpha)
+            using (var brush = new SolidBrush(Color.FromArgb(128, 200, 220, 255))) // 透明度可调整
             {
                 g.FillRectangle(brush, ClientRectangle);
             }

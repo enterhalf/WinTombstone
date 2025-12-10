@@ -1,46 +1,112 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Runtime.InteropServices;
-using System.Text;
 
 namespace AppFreezer
 {
     public static class NativeHelper
     {
-        // 挂起和恢复进程
+        // ================== 进程挂起/恢复 ==================
         [DllImport("ntdll.dll", PreserveSig = false)]
         public static extern void NtSuspendProcess(IntPtr processHandle);
 
         [DllImport("ntdll.dll", PreserveSig = false)]
         public static extern void NtResumeProcess(IntPtr processHandle);
 
-        // 窗口操作
+        // ================== 窗口操作 ==================
         [DllImport("user32.dll")]
         public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
         public const int SW_HIDE = 0;
         public const int SW_SHOW = 5;
-        public const int SW_RESTORE = 9;
 
-        // 获取前台窗口
+        // ================== 进程树查找 (新增部分) ==================
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool Process32First(IntPtr hSnapshot, ref PROCESSENTRY32 lppe);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool Process32Next(IntPtr hSnapshot, ref PROCESSENTRY32 lppe);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool CloseHandle(IntPtr hObject);
+
+        private const uint TH32CS_SNAPPROCESS = 0x00000002;
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+        private struct PROCESSENTRY32
+        {
+            public uint dwSize;
+            public uint cntUsage;
+            public uint th32ProcessID;
+            public IntPtr th32DefaultHeapID;
+            public uint th32ModuleID;
+            public uint cntThreads;
+            public uint th32ParentProcessID;
+            public int pcPriClassBase;
+            public uint dwFlags;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+            public string szExeFile;
+        }
+
+        /// <summary>
+        /// 获取系统中所有进程的父子关系映射 (ParentPID -> List of ChildPIDs)
+        /// </summary>
+        public static Dictionary<int, List<int>> GetProcessParentChildrenMap()
+        {
+            var map = new Dictionary<int, List<int>>();
+            IntPtr handle = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if (handle == IntPtr.Zero) return map;
+
+            try
+            {
+                PROCESSENTRY32 pe = new PROCESSENTRY32();
+                pe.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32));
+
+                if (Process32First(handle, ref pe))
+                {
+                    do
+                    {
+                        int parentId = (int)pe.th32ParentProcessID;
+                        int childId = (int)pe.th32ProcessID;
+
+                        if (!map.ContainsKey(parentId))
+                            map[parentId] = new List<int>();
+
+                        map[parentId].Add(childId);
+
+                    } while (Process32Next(handle, ref pe));
+                }
+            }
+            finally
+            {
+                CloseHandle(handle);
+            }
+
+            return map;
+        }
+
+        // ================== 原有辅助方法 ==================
+
         [DllImport("user32.dll")]
         public static extern IntPtr GetForegroundWindow();
 
         [DllImport("user32.dll", SetLastError = true)]
         public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
 
-        // 判断窗口是否可见
         [DllImport("user32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]
         public static extern bool IsWindowVisible(IntPtr hWnd);
 
-        // 枚举窗口相关
         public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
         [DllImport("user32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]
         public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
 
-        // 截图相关
         [DllImport("user32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]
         public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
@@ -48,7 +114,6 @@ namespace AppFreezer
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool PrintWindow(IntPtr hWnd, IntPtr hdcBlt, uint nFlags);
 
-        public const uint PW_CLIENTONLY = 0x00000001;
         public const uint PW_RENDERFULLCONTENT = 0x00000002;
 
         [StructLayout(LayoutKind.Sequential)]
@@ -62,14 +127,12 @@ namespace AppFreezer
             public int Height => Bottom - Top;
         }
 
-        // 全局快捷键
         [DllImport("user32.dll")]
         public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
 
         [DllImport("user32.dll")]
         public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
 
-        // 窗口位置设置
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
 
@@ -79,13 +142,11 @@ namespace AppFreezer
         public const uint SWP_NOACTIVATE = 0x0010;
         public const uint SWP_SHOWWINDOW = 0x0040;
 
-        // --- 获取窗口Z序相关 ---
         [DllImport("user32.dll", SetLastError = true)]
         public static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
-        public const uint GW_HWNDPREV = 3; // 获取Z序的上一个窗口
-        public const uint GW_OWNER = 4;    // 获取窗口的所有者
+        public const uint GW_HWNDPREV = 3;
+        public const uint GW_OWNER = 4;
 
-        // --- 新增：窗口样式获取，用于判断是否为任务栏窗口 ---
         [DllImport("user32.dll", SetLastError = true)]
         public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
 
@@ -93,31 +154,16 @@ namespace AppFreezer
         public const int WS_EX_APPWINDOW = 0x00040000;
         public const int WS_EX_TOOLWINDOW = 0x00000080;
 
-        /// <summary>
-        /// 判断窗口是否应该显示在任务栏（主窗口判断逻辑）
-        /// </summary>
         public static bool IsTaskbarWindow(IntPtr hWnd)
         {
-            // 1. 必须是可见的
             if (!IsWindowVisible(hWnd)) return false;
-
             int exStyle = GetWindowLong(hWnd, GWL_EXSTYLE);
-
-            // 2. 如果包含 APPWINDOW 样式，即使有 Owner 也会显示在任务栏
             if ((exStyle & WS_EX_APPWINDOW) != 0) return true;
-
-            // 3. 如果包含 TOOLWINDOW 样式，则不显示在任务栏
             if ((exStyle & WS_EX_TOOLWINDOW) != 0) return false;
-
-            // 4. 如果没有 APPWINDOW 且有 Owner，通常不显示在任务栏（例如模态对话框）
             if (GetWindow(hWnd, GW_OWNER) != IntPtr.Zero) return false;
-
             return true;
         }
 
-        /// <summary>
-        /// 获取指定进程ID的所有可见窗口句柄
-        /// </summary>
         public static List<IntPtr> GetVisibleWindowsForProcess(int processId)
         {
             List<IntPtr> handles = new List<IntPtr>();

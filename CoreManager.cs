@@ -64,13 +64,16 @@ namespace AppFreezer
 
             try
             {
+                // 获取进程树（包含主程序和所有子进程）
                 var processes = GetProcessesByPath(app.ExePath);
+
                 if (processes.Count == 0)
                 {
                     UpdateAppState(app, false);
                     return;
                 }
 
+                // 为所有相关进程生成遮罩
                 var overlays = GenerateOverlaysForProcesses(app, processes);
 
                 if (overlays.Count > 0)
@@ -78,14 +81,19 @@ namespace AppFreezer
                     _activeOverlays[app.ExePath] = overlays;
                 }
 
-                // 挂起进程
+                // 挂起所有进程（主进程+子进程）
                 foreach (var p in processes)
                 {
-                    NativeHelper.NtSuspendProcess(p.Handle);
+                    try
+                    {
+                        if (!p.HasExited)
+                            NativeHelper.NtSuspendProcess(p.Handle);
+                    }
+                    catch { /* 进程可能已退出或无权限 */ }
                 }
 
                 UpdateAppState(app, true);
-                Console.WriteLine($"[Core] {app.AppName} 冻结成功，共 {overlays.Count} 个窗口。");
+                Console.WriteLine($"[Core] {app.AppName} 冻结成功，涉及 {processes.Count} 个进程，{overlays.Count} 个窗口。");
             }
             catch (Exception ex)
             {
@@ -99,11 +107,15 @@ namespace AppFreezer
         {
             Console.WriteLine($"[Core] 尝试解冻: {app.AppName}");
 
-            // 1. 恢复进程
+            // 1. 恢复进程树
             var processes = GetProcessesByPath(app.ExePath);
             foreach (var p in processes)
             {
-                try { NativeHelper.NtResumeProcess(p.Handle); }
+                try
+                {
+                    if (!p.HasExited)
+                        NativeHelper.NtResumeProcess(p.Handle);
+                }
                 catch { /* 忽略无效句柄 */ }
             }
 
@@ -137,25 +149,30 @@ namespace AppFreezer
 
             foreach (var p in processes)
             {
-                var windows = NativeHelper.GetVisibleWindowsForProcess(p.Id);
-                foreach (var hWnd in windows)
+                try
                 {
-                    // === 修改开始：增加过滤，只处理任务栏可见的主窗口 ===
-                    if (!NativeHelper.IsTaskbarWindow(hWnd))
-                    {
-                        continue;
-                    }
-                    // === 修改结束 ===
+                    if (p.HasExited) continue;
 
-                    NativeHelper.GetWindowRect(hWnd, out NativeHelper.RECT rect);
-                    if (rect.Width <= 0 || rect.Height <= 0) continue;
-
-                    var overlay = CreateOverlayForWindow(app, hWnd, rect);
-                    if (overlay != null)
+                    var windows = NativeHelper.GetVisibleWindowsForProcess(p.Id);
+                    foreach (var hWnd in windows)
                     {
-                        overlays.Add(overlay);
+                        // 只处理任务栏可见的主窗口
+                        if (!NativeHelper.IsTaskbarWindow(hWnd))
+                        {
+                            continue;
+                        }
+
+                        NativeHelper.GetWindowRect(hWnd, out NativeHelper.RECT rect);
+                        if (rect.Width <= 0 || rect.Height <= 0) continue;
+
+                        var overlay = CreateOverlayForWindow(app, hWnd, rect);
+                        if (overlay != null)
+                        {
+                            overlays.Add(overlay);
+                        }
                     }
                 }
+                catch { /* 进程访问权限或已退出 */ }
             }
             return overlays;
         }
@@ -225,16 +242,71 @@ namespace AppFreezer
             AppStateChanged?.Invoke(app);
         }
 
+        /// <summary>
+        /// 获取指定可执行路径的进程及其所有子进程（递归）
+        /// </summary>
         private List<Process> GetProcessesByPath(string exePath)
         {
+            var result = new List<Process>();
+
+            // 1. 找到所有根进程（名称匹配且路径匹配）
             string targetName = Path.GetFileNameWithoutExtension(exePath);
-            return Process.GetProcessesByName(targetName)
+            var rootProcesses = Process.GetProcessesByName(targetName)
                 .Where(p =>
                 {
                     try { return string.Equals(p.MainModule?.FileName, exePath, StringComparison.OrdinalIgnoreCase); }
                     catch { return false; }
                 })
                 .ToList();
+
+            if (rootProcesses.Count == 0) return result;
+
+            // 如果不需要冻结子进程，直接返回根进程 (根据配置可选，这里默认全部获取以满足需求)
+            // if (!Settings.FreezeChildProcesses) return rootProcesses;
+
+            // 2. 获取系统所有进程的父子映射表 (ParentID -> [ChildID, ChildID...])
+            var parentChildMap = NativeHelper.GetProcessParentChildrenMap();
+
+            // 3. 广度优先搜索 (BFS) 查找所有后代进程
+            var pidsToProcess = new Queue<int>(rootProcesses.Select(p => p.Id));
+            var allPids = new HashSet<int>(rootProcesses.Select(p => p.Id));
+
+            while (pidsToProcess.Count > 0)
+            {
+                int currentPid = pidsToProcess.Dequeue();
+
+                // 查找该PID的所有子PID
+                if (parentChildMap.TryGetValue(currentPid, out var children))
+                {
+                    foreach (var childId in children)
+                    {
+                        if (allPids.Add(childId)) // 如果是新发现的子进程
+                        {
+                            pidsToProcess.Enqueue(childId);
+                        }
+                    }
+                }
+            }
+
+            // 4. 将 PID 列表转换为 Process 对象列表
+            foreach (var pid in allPids)
+            {
+                try
+                {
+                    var p = Process.GetProcessById(pid);
+                    // 再次确认未退出
+                    if (!p.HasExited)
+                    {
+                        result.Add(p);
+                    }
+                }
+                catch
+                {
+                    // 进程可能在查找过程中结束了，忽略
+                }
+            }
+
+            return result;
         }
     }
 }
