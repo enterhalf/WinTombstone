@@ -56,15 +56,12 @@ namespace WinTombstone
                     Settings = new AppSettings();
                 }
 
-                // 确保语言设置有效
                 if (string.IsNullOrEmpty(Settings.Language)) Settings.Language = "CN";
                 Localization.CurrentLanguage = Settings.Language;
 
-                // 初始化默认黑名单到用户配置（如果为空）
                 if (Settings.Blacklist == null) Settings.Blacklist = new List<string>();
+                if (Settings.LinkedApps == null) Settings.LinkedApps = new Dictionary<string, List<string>>();
 
-                // 优化：启动时检测实际进程状态，同步 IsFrozen
-                // 因为 IsFrozen 不再保存到 JSON，所以需要根据系统实际情况判断
                 if (Settings.Whitelist != null)
                 {
                     foreach (var app in Settings.Whitelist)
@@ -89,17 +86,12 @@ namespace WinTombstone
             }
         }
 
-        /// <summary>
-        /// 检查应用下的进程是否处于挂起状态，用于启动时初始化状态
-        /// </summary>
         private bool CheckIfAppIsActuallySuspended(TargetApp app)
         {
             try
             {
                 var processes = GetProcessesByPath(app.ExePath);
                 if (processes.Count == 0) return false;
-
-                // 只要发现有一个相关进程被挂起，就认为该应用处于冻结状态
                 foreach (var p in processes)
                 {
                     if (IsProcessSuspended(p)) return true;
@@ -109,12 +101,9 @@ namespace WinTombstone
             return false;
         }
 
-        /// <summary>
-        /// 检查是否在黑名单中（包含系统硬编码和用户自定义）
-        /// </summary>
         public bool IsBlacklisted(string exeName)
         {
-            string name = Path.GetFileName(exeName).ToLower(); // 确保有扩展名
+            string name = Path.GetFileName(exeName).ToLower();
             if (SystemBlacklist.Contains(name)) return true;
             if (Settings.Blacklist.Any(b => b.Equals(name, StringComparison.OrdinalIgnoreCase))) return true;
             return false;
@@ -124,7 +113,6 @@ namespace WinTombstone
         {
             Console.WriteLine($"[Core] 尝试冻结: {app.AppName}");
 
-            // 安全检查：如果应用在黑名单中，强制移除并解冻
             if (IsBlacklisted(app.ExePath) || IsBlacklisted(app.AppName + ".exe"))
             {
                 UnfreezeApp(app);
@@ -143,8 +131,6 @@ namespace WinTombstone
                     return;
                 }
 
-                // 修复：检查是否已经被其他程序冻结
-                // 如果已冻结，直接 PrintWindow 会导致本程序卡死（等待目标窗口响应超时）
                 bool isExternallySuspended = false;
                 foreach (var p in processes)
                 {
@@ -158,7 +144,6 @@ namespace WinTombstone
                 if (isExternallySuspended)
                 {
                     Console.WriteLine($"[Core] 检测到 {app.AppName} 已处于被挂起状态，跳过截图与操作，同步状态。");
-                    // 直接标记为冻结状态，不生成遮罩（无法截图），不再次调用 NtSuspendProcess
                     UpdateAppState(app, true);
                     return;
                 }
@@ -169,6 +154,7 @@ namespace WinTombstone
                     _activeOverlays[app.ExePath] = overlays;
                 }
 
+                // 1. 冻结主程序进程
                 foreach (var p in processes)
                 {
                     try
@@ -177,6 +163,17 @@ namespace WinTombstone
                             NativeHelper.NtSuspendProcess(p.Handle);
                     }
                     catch { }
+                }
+
+                // 2. 冻结关联程序进程
+                string mainExeName = Path.GetFileName(app.ExePath).ToLower();
+                if (Settings.LinkedApps != null && Settings.LinkedApps.ContainsKey(mainExeName))
+                {
+                    var linkedList = Settings.LinkedApps[mainExeName];
+                    foreach (var linkedExe in linkedList)
+                    {
+                        SuspendProcessByName(linkedExe);
+                    }
                 }
 
                 UpdateAppState(app, true);
@@ -192,6 +189,7 @@ namespace WinTombstone
         {
             Console.WriteLine($"[Core] 尝试解冻: {app.AppName}");
 
+            // 1. 解冻主程序进程
             var processes = GetProcessesByPath(app.ExePath);
             foreach (var p in processes)
             {
@@ -203,6 +201,18 @@ namespace WinTombstone
                 catch { }
             }
 
+            // 2. 解冻关联程序进程
+            string mainExeName = Path.GetFileName(app.ExePath).ToLower();
+            if (Settings.LinkedApps != null && Settings.LinkedApps.ContainsKey(mainExeName))
+            {
+                var linkedList = Settings.LinkedApps[mainExeName];
+                foreach (var linkedExe in linkedList)
+                {
+                    ResumeProcessByName(linkedExe);
+                }
+            }
+
+            // 移除遮罩
             if (_activeOverlays.TryGetValue(app.ExePath, out var overlays))
             {
                 foreach (var overlay in overlays)
@@ -214,6 +224,61 @@ namespace WinTombstone
 
             app.LastActiveTime = DateTime.Now;
             UpdateAppState(app, false);
+        }
+
+        /// <summary>
+        /// 根据程序名（如 back.exe）查找并挂起进程
+        /// </summary>
+        private void SuspendProcessByName(string exeName)
+        {
+            if (string.IsNullOrWhiteSpace(exeName)) return;
+            // 安全检查：不操作黑名单程序
+            if (IsBlacklisted(exeName)) return;
+
+            string nameNoExt = Path.GetFileNameWithoutExtension(exeName);
+            try
+            {
+                var processes = Process.GetProcessesByName(nameNoExt);
+                foreach (var p in processes)
+                {
+                    try
+                    {
+                        if (!p.HasExited)
+                        {
+                            Console.WriteLine($"[Core] 关联冻结: {p.ProcessName} (PID: {p.Id})");
+                            NativeHelper.NtSuspendProcess(p.Handle);
+                        }
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+        }
+
+        /// <summary>
+        /// 根据程序名（如 back.exe）查找并恢复进程
+        /// </summary>
+        private void ResumeProcessByName(string exeName)
+        {
+            if (string.IsNullOrWhiteSpace(exeName)) return;
+            string nameNoExt = Path.GetFileNameWithoutExtension(exeName);
+            try
+            {
+                var processes = Process.GetProcessesByName(nameNoExt);
+                foreach (var p in processes)
+                {
+                    try
+                    {
+                        if (!p.HasExited)
+                        {
+                            Console.WriteLine($"[Core] 关联解冻: {p.ProcessName} (PID: {p.Id})");
+                            NativeHelper.NtResumeProcess(p.Handle);
+                        }
+                    }
+                    catch { }
+                }
+            }
+            catch { }
         }
 
         public void RestoreAll()
@@ -259,8 +324,6 @@ namespace WinTombstone
                 IntPtr hdc = g.GetHdc();
                 try
                 {
-                    // 注意：如果窗口已挂起，PrintWindow 会导致卡死。
-                    // 必须在上层逻辑（FreezeApp）确保进程未挂起。
                     if (!NativeHelper.PrintWindow(hWnd, hdc, NativeHelper.PW_RENDERFULLCONTENT))
                         NativeHelper.PrintWindow(hWnd, hdc, 0);
                 }
@@ -346,15 +409,11 @@ namespace WinTombstone
             return result;
         }
 
-        /// <summary>
-        /// 检查进程是否处于挂起状态 (WaitReason.Suspended)
-        /// </summary>
         private bool IsProcessSuspended(Process process)
         {
             try
             {
                 process.Refresh();
-                // 遍历线程，只要发现有线程是因为 Suspended 而等待，通常意味着进程被挂起了
                 foreach (ProcessThread thread in process.Threads)
                 {
                     if (thread.ThreadState == System.Diagnostics.ThreadState.Wait &&
@@ -364,10 +423,7 @@ namespace WinTombstone
                     }
                 }
             }
-            catch
-            {
-                // 权限不足或进程退出时可能会异常，默认视为未挂起
-            }
+            catch { }
             return false;
         }
     }

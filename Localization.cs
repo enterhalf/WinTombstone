@@ -32,13 +32,17 @@ namespace WinTombstone
                     { "SetTitle", "设置" },
                     { "TabGeneral", "常规" },
                     { "TabBlacklist", "黑名单" },
+                    { "TabLinked", "关联程序" }, // 新增
                     { "LblLang", "语言 / Language" },
                     { "LblHotkey", "激活快捷键 (点击下方输入框按下按键)" },
                     { "LblBlacklistInput", "输入程序名 (如 notepad.exe)" },
+                    { "LblMainAppInput", "主程序名 (如 front.exe)" }, // 新增
+                    { "LblLinkedAppsInput", "关联程序 (如 back1.exe,back2.exe)" }, // 新增
                     { "BtnAdd", "添加" },
                     { "BtnRemove", "移除" },
                     { "MsgProtected", "该项目为系统保护项，不可删除。" },
                     { "MsgExists", "该项目已存在。" },
+                    { "MsgInvalidInput", "输入不能为空。" }, // 新增
                     { "BtnSave", "保存" }
                 }
             },
@@ -66,13 +70,17 @@ namespace WinTombstone
                     { "SetTitle", "Settings" },
                     { "TabGeneral", "General" },
                     { "TabBlacklist", "Blacklist" },
+                    { "TabLinked", "Linked Apps" }, // 新增
                     { "LblLang", "Language / 语言" },
                     { "LblHotkey", "Global Hotkey (Click box & press keys)" },
                     { "LblBlacklistInput", "App Name (e.g. notepad.exe)" },
+                    { "LblMainAppInput", "Main App (e.g. front.exe)" }, // 新增
+                    { "LblLinkedAppsInput", "Linked Apps (e.g. back1.exe,back2.exe)" }, // 新增
                     { "BtnAdd", "Add" },
                     { "BtnRemove", "Remove" },
                     { "MsgProtected", "This item is protected." },
                     { "MsgExists", "Item already exists." },
+                    { "MsgInvalidInput", "Input cannot be empty." }, // 新增
                     { "BtnSave", "Save" }
                 }
             }

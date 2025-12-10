@@ -1,6 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
-using System.Text.Json.Serialization; // 新增引用
+using System.Text.Json.Serialization;
 
 namespace WinTombstone
 {
@@ -14,11 +14,15 @@ namespace WinTombstone
 
         public bool FreezeChildProcesses { get; set; } = true;
 
-        // 新增：语言设置 (CN 或 EN)
+        // 语言设置 (CN 或 EN)
         public string Language { get; set; } = "CN";
 
-        // 新增：黑名单 (只存程序名，不含路径，忽略大小写)
+        // 黑名单 (只存程序名，不含路径，忽略大小写)
         public List<string> Blacklist { get; set; } = new List<string>();
+
+        // 新增：关联程序设置
+        // Key: 主程序名 (如 front.exe), Value: 关联程序列表 (如 back1.exe, back2.exe)
+        public Dictionary<string, List<string>> LinkedApps { get; set; } = new Dictionary<string, List<string>>();
     }
 
     public class TargetApp
@@ -26,7 +30,6 @@ namespace WinTombstone
         public string ExePath { get; set; }
         public string AppName { get; set; }
 
-        // 修改：添加 JsonIgnore，使其不保存到 settings.json，只在内存中维护
         [JsonIgnore]
         public bool IsFrozen { get; set; } = false;
 

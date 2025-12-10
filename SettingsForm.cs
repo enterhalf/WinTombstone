@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Windows.Forms;
 
@@ -29,8 +30,9 @@ namespace WinTombstone
             // 快捷键显示
             UpdateHotkeyDisplay();
 
-            // 黑名单
+            // 刷新列表
             RefreshBlacklist();
+            RefreshLinkedApps();
 
             ApplyLocalization();
         }
@@ -38,14 +40,27 @@ namespace WinTombstone
         private void ApplyLocalization()
         {
             this.Text = Localization.Get("SetTitle");
+
+            // Tabs
             tabGeneral.Text = Localization.Get("TabGeneral");
             tabBlacklist.Text = Localization.Get("TabBlacklist");
+            tabLinked.Text = Localization.Get("TabLinked");
+
+            // General
             lblLanguage.Text = Localization.Get("LblLang");
             lblHotkey.Text = Localization.Get("LblHotkey");
+            btnSave.Text = Localization.Get("BtnSave");
+
+            // Blacklist
             lblInputTip.Text = Localization.Get("LblBlacklistInput");
             btnAddBlacklist.Text = Localization.Get("BtnAdd");
             btnRemoveBlacklist.Text = Localization.Get("BtnRemove");
-            btnSave.Text = Localization.Get("BtnSave");
+
+            // Linked Apps
+            lblMainAppInput.Text = Localization.Get("LblMainAppInput");
+            lblLinkedAppsInput.Text = Localization.Get("LblLinkedAppsInput");
+            btnAddLinked.Text = Localization.Get("BtnAdd");
+            btnRemoveLinked.Text = Localization.Get("BtnRemove");
         }
 
         private void UpdateHotkeyDisplay()
@@ -61,32 +76,30 @@ namespace WinTombstone
 
         private void txtHotkey_KeyDown(object sender, KeyEventArgs e)
         {
-            e.SuppressKeyPress = true; // 阻止输入字符
-
-            if (e.KeyCode == Keys.ControlKey || e.KeyCode == Keys.ShiftKey || e.KeyCode == Keys.Menu)
-                return; // 只有修饰键不处理
+            e.SuppressKeyPress = true;
+            if (e.KeyCode == Keys.ControlKey || e.KeyCode == Keys.ShiftKey || e.KeyCode == Keys.Menu) return;
 
             int mods = 0;
             if (e.Alt) mods += 1;
             if (e.Control) mods += 2;
             if (e.Shift) mods += 4;
 
-            if (mods == 0) return; // 必须有修饰键
+            if (mods == 0) return;
 
             _tempModifier = mods;
             _tempKey = (int)e.KeyCode;
             UpdateHotkeyDisplay();
         }
 
+        // ================= BLACKLIST LOGIC =================
+
         private void RefreshBlacklist()
         {
             lstBlacklist.Items.Clear();
-            // 先添加系统默认（显示为灰色或加星号）
             foreach (var item in CoreManager.SystemBlacklist)
             {
                 lstBlacklist.Items.Add($"[System] {item}");
             }
-            // 用户自定义
             foreach (var item in _core.Settings.Blacklist)
             {
                 lstBlacklist.Items.Add(item);
@@ -125,6 +138,72 @@ namespace WinTombstone
             RefreshBlacklist();
         }
 
+        // ================= LINKED APPS LOGIC =================
+
+        private void RefreshLinkedApps()
+        {
+            lstLinkedApps.Items.Clear();
+            if (_core.Settings.LinkedApps == null) return;
+
+            foreach (var kvp in _core.Settings.LinkedApps)
+            {
+                string linkedStr = string.Join(", ", kvp.Value);
+                lstLinkedApps.Items.Add($"{kvp.Key} => {linkedStr}");
+            }
+        }
+
+        private void btnAddLinked_Click(object sender, EventArgs e)
+        {
+            string mainApp = txtMainApp.Text.Trim().ToLower();
+            string linkedAppsRaw = txtLinkedApps.Text.Trim();
+
+            if (string.IsNullOrEmpty(mainApp) || string.IsNullOrEmpty(linkedAppsRaw))
+            {
+                MessageBox.Show(Localization.Get("MsgInvalidInput"));
+                return;
+            }
+
+            if (!mainApp.EndsWith(".exe")) mainApp += ".exe";
+
+            if (_core.Settings.LinkedApps.ContainsKey(mainApp))
+            {
+                var result = MessageBox.Show(Localization.Get("MsgExists") + " Overwrite?", "Confirm", MessageBoxButtons.YesNo);
+                if (result == DialogResult.No) return;
+            }
+
+            // Parse linked apps
+            var list = linkedAppsRaw.Split(new[] { ',', '，', ';' }, StringSplitOptions.RemoveEmptyEntries)
+                                    .Select(x => x.Trim().ToLower())
+                                    .Where(x => !string.IsNullOrEmpty(x))
+                                    .Select(x => x.EndsWith(".exe") ? x : x + ".exe") // Ensure .exe
+                                    .ToList();
+
+            if (list.Count > 0)
+            {
+                _core.Settings.LinkedApps[mainApp] = list;
+                txtMainApp.Clear();
+                txtLinkedApps.Clear();
+                RefreshLinkedApps();
+            }
+        }
+
+        private void btnRemoveLinked_Click(object sender, EventArgs e)
+        {
+            if (lstLinkedApps.SelectedItem == null) return;
+
+            // Format is "front.exe => back1.exe, back2.exe"
+            string selected = lstLinkedApps.SelectedItem.ToString();
+            string mainKey = selected.Split(new[] { " => " }, StringSplitOptions.None)[0].Trim();
+
+            if (_core.Settings.LinkedApps.ContainsKey(mainKey))
+            {
+                _core.Settings.LinkedApps.Remove(mainKey);
+                RefreshLinkedApps();
+            }
+        }
+
+        // ================= SAVE & EXIT =================
+
         private void btnSave_Click(object sender, EventArgs e)
         {
             // 保存语言
@@ -139,7 +218,7 @@ namespace WinTombstone
             _core.Settings.HotkeyModifier = _tempModifier;
             _core.Settings.HotkeyKey = _tempKey;
 
-            // 保存（黑名单已经实时修改了List，这里统一写入磁盘）
+            // 保存所有设置
             _core.SaveSettings();
 
             DialogResult = DialogResult.OK;

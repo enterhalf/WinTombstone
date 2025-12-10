@@ -24,16 +24,26 @@
             this.txtBlacklistInput = new System.Windows.Forms.TextBox();
             this.lblInputTip = new System.Windows.Forms.Label();
             this.lstBlacklist = new System.Windows.Forms.ListBox();
+            this.tabLinked = new System.Windows.Forms.TabPage();
+            this.btnRemoveLinked = new System.Windows.Forms.Button();
+            this.btnAddLinked = new System.Windows.Forms.Button();
+            this.txtLinkedApps = new System.Windows.Forms.TextBox();
+            this.lblLinkedAppsInput = new System.Windows.Forms.Label();
+            this.txtMainApp = new System.Windows.Forms.TextBox();
+            this.lblMainAppInput = new System.Windows.Forms.Label();
+            this.lstLinkedApps = new System.Windows.Forms.ListBox();
             this.btnSave = new System.Windows.Forms.Button();
             this.tabControl1.SuspendLayout();
             this.tabGeneral.SuspendLayout();
             this.tabBlacklist.SuspendLayout();
+            this.tabLinked.SuspendLayout();
             this.SuspendLayout();
             // 
             // tabControl1
             // 
             this.tabControl1.Controls.Add(this.tabGeneral);
             this.tabControl1.Controls.Add(this.tabBlacklist);
+            this.tabControl1.Controls.Add(this.tabLinked);
             this.tabControl1.Dock = System.Windows.Forms.DockStyle.Top;
             this.tabControl1.Location = new System.Drawing.Point(0, 0);
             this.tabControl1.Name = "tabControl1";
@@ -150,6 +160,84 @@
             this.lstBlacklist.Size = new System.Drawing.Size(270, 174);
             this.lstBlacklist.TabIndex = 0;
             // 
+            // tabLinked
+            // 
+            this.tabLinked.Controls.Add(this.btnRemoveLinked);
+            this.tabLinked.Controls.Add(this.btnAddLinked);
+            this.tabLinked.Controls.Add(this.txtLinkedApps);
+            this.tabLinked.Controls.Add(this.lblLinkedAppsInput);
+            this.tabLinked.Controls.Add(this.txtMainApp);
+            this.tabLinked.Controls.Add(this.lblMainAppInput);
+            this.tabLinked.Controls.Add(this.lstLinkedApps);
+            this.tabLinked.Location = new System.Drawing.Point(4, 26);
+            this.tabLinked.Name = "tabLinked";
+            this.tabLinked.Padding = new System.Windows.Forms.Padding(3);
+            this.tabLinked.Size = new System.Drawing.Size(376, 250);
+            this.tabLinked.TabIndex = 2;
+            this.tabLinked.Text = "关联程序";
+            this.tabLinked.UseVisualStyleBackColor = true;
+            // 
+            // btnRemoveLinked
+            // 
+            this.btnRemoveLinked.Location = new System.Drawing.Point(290, 120);
+            this.btnRemoveLinked.Name = "btnRemoveLinked";
+            this.btnRemoveLinked.Size = new System.Drawing.Size(75, 23);
+            this.btnRemoveLinked.TabIndex = 6;
+            this.btnRemoveLinked.Text = "移除";
+            this.btnRemoveLinked.UseVisualStyleBackColor = true;
+            this.btnRemoveLinked.Click += new System.EventHandler(this.btnRemoveLinked_Click);
+            // 
+            // btnAddLinked
+            // 
+            this.btnAddLinked.Location = new System.Drawing.Point(290, 80);
+            this.btnAddLinked.Name = "btnAddLinked";
+            this.btnAddLinked.Size = new System.Drawing.Size(75, 23);
+            this.btnAddLinked.TabIndex = 5;
+            this.btnAddLinked.Text = "添加";
+            this.btnAddLinked.UseVisualStyleBackColor = true;
+            this.btnAddLinked.Click += new System.EventHandler(this.btnAddLinked_Click);
+            // 
+            // txtLinkedApps
+            // 
+            this.txtLinkedApps.Location = new System.Drawing.Point(10, 80);
+            this.txtLinkedApps.Name = "txtLinkedApps";
+            this.txtLinkedApps.Size = new System.Drawing.Size(270, 23);
+            this.txtLinkedApps.TabIndex = 4;
+            // 
+            // lblLinkedAppsInput
+            // 
+            this.lblLinkedAppsInput.AutoSize = true;
+            this.lblLinkedAppsInput.Location = new System.Drawing.Point(10, 60);
+            this.lblLinkedAppsInput.Name = "lblLinkedAppsInput";
+            this.lblLinkedAppsInput.Size = new System.Drawing.Size(56, 17);
+            this.lblLinkedAppsInput.TabIndex = 3;
+            this.lblLinkedAppsInput.Text = "关联程序";
+            // 
+            // txtMainApp
+            // 
+            this.txtMainApp.Location = new System.Drawing.Point(10, 30);
+            this.txtMainApp.Name = "txtMainApp";
+            this.txtMainApp.Size = new System.Drawing.Size(270, 23);
+            this.txtMainApp.TabIndex = 2;
+            // 
+            // lblMainAppInput
+            // 
+            this.lblMainAppInput.AutoSize = true;
+            this.lblMainAppInput.Location = new System.Drawing.Point(10, 10);
+            this.lblMainAppInput.Name = "lblMainAppInput";
+            this.lblMainAppInput.Size = new System.Drawing.Size(44, 17);
+            this.lblMainAppInput.TabIndex = 1;
+            this.lblMainAppInput.Text = "主程序";
+            // 
+            // lstLinkedApps
+            // 
+            this.lstLinkedApps.FormattingEnabled = true;
+            this.lstLinkedApps.ItemHeight = 17;
+            this.lstLinkedApps.Location = new System.Drawing.Point(10, 120);
+            this.lstLinkedApps.Name = "lstLinkedApps";
+            this.lstLinkedApps.Size = new System.Drawing.Size(270, 106);
+            this.lstLinkedApps.TabIndex = 0;
+            // 
             // btnSave
             // 
             this.btnSave.Location = new System.Drawing.Point(140, 300);
@@ -178,12 +266,15 @@
             this.tabGeneral.PerformLayout();
             this.tabBlacklist.ResumeLayout(false);
             this.tabBlacklist.PerformLayout();
+            this.tabLinked.ResumeLayout(false);
+            this.tabLinked.PerformLayout();
             this.ResumeLayout(false);
         }
 
         private System.Windows.Forms.TabControl tabControl1;
         private System.Windows.Forms.TabPage tabGeneral;
         private System.Windows.Forms.TabPage tabBlacklist;
+        private System.Windows.Forms.TabPage tabLinked;
         private System.Windows.Forms.Label lblLanguage;
         private System.Windows.Forms.ComboBox cmbLanguage;
         private System.Windows.Forms.Label lblHotkey;
@@ -194,5 +285,14 @@
         private System.Windows.Forms.TextBox txtBlacklistInput;
         private System.Windows.Forms.Label lblInputTip;
         private System.Windows.Forms.Button btnSave;
+
+        // Linked Apps Controls
+        private System.Windows.Forms.Label lblMainAppInput;
+        private System.Windows.Forms.TextBox txtMainApp;
+        private System.Windows.Forms.Label lblLinkedAppsInput;
+        private System.Windows.Forms.TextBox txtLinkedApps;
+        private System.Windows.Forms.Button btnAddLinked;
+        private System.Windows.Forms.Button btnRemoveLinked;
+        private System.Windows.Forms.ListBox lstLinkedApps;
     }
 }
