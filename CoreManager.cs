@@ -404,18 +404,25 @@ namespace WinTombstone
             {
                 IntPtr originalHwnd = overlay.OriginalWindowHandle;
 
+                // 检查 Overlay 是否被用户最小化了
+                // 如果是最小化的，overlay.Location 会是 (-32000, -32000) 这种屏幕外坐标
+                bool isOverlayMinimized = overlay.WindowState == FormWindowState.Minimized;
+
                 // 先显示窗口 (如果是最小化的，它现在是 Visible 但 Minimized)
                 NativeHelper.ShowWindow(originalHwnd, NativeHelper.SW_SHOW);
 
-                if (NativeHelper.IsIconic(originalHwnd))
+                // 如果原窗口是最小化的，或者 Overlay 当前是最小化的
+                // 我们都执行还原操作，而不是同步位置
+                if (NativeHelper.IsIconic(originalHwnd) || isOverlayMinimized)
                 {
-                    // 对于之前最小化的窗口：执行还原 + 强制前台
+                    // 执行还原 + 强制前台
                     NativeHelper.ShowWindow(originalHwnd, NativeHelper.SW_RESTORE);
                     NativeHelper.SetForegroundWindow(originalHwnd);
                 }
                 else
                 {
-                    // 对于正常的窗口：静默恢复位置
+                    // 对于正常的窗口：同步 Overlay 的位置到原窗口
+                    // 仅当 Overlay 在屏幕上正常显示时才同步位置，避免把窗口扔到屏幕外
                     NativeHelper.SetWindowPos(originalHwnd, IntPtr.Zero,
                         overlay.Location.X, overlay.Location.Y, 0, 0,
                         NativeHelper.SWP_NOSIZE | NativeHelper.SWP_NOZORDER | NativeHelper.SWP_SHOWWINDOW | NativeHelper.SWP_NOACTIVATE);
