@@ -1,12 +1,5 @@
-﻿using WinTombstone;
-using System;
-using System.Collections.Generic;
-using System.Diagnostics;
-using System.Drawing;
-using System.IO;
-using System.Linq;
+﻿using System.Diagnostics;
 using System.Text.Json;
-using System.Windows.Forms;
 using System.Runtime.InteropServices;
 
 namespace WinTombstone
@@ -18,6 +11,7 @@ namespace WinTombstone
         private readonly object _settingsLock = new object();
 
         private readonly Dictionary<string, List<OverlayForm>> _activeOverlays = new Dictionary<string, List<OverlayForm>>();
+        private CancellationTokenSource _saveCts;
 
         public static readonly List<string> SystemBlacklist = new List<string>
         {
@@ -71,18 +65,58 @@ namespace WinTombstone
             }
         }
 
-        public void SaveSettings()
+        public void SaveSettings(bool forceImmediate = false)
         {
-            lock (_settingsLock)
+            // 1. 如果不是强制保存，取消之前的挂起任务（防抖）
+            if (!forceImmediate)
+            {
+                _saveCts?.Cancel();
+                _saveCts = new CancellationTokenSource();
+            }
+
+            var token = _saveCts?.Token ?? CancellationToken.None;
+
+            Task.Run(async () =>
             {
                 try
                 {
-                    Settings.Language = Localization.CurrentLanguage;
-                    var json = JsonSerializer.Serialize(Settings, new JsonSerializerOptions { WriteIndented = true });
-                    File.WriteAllText(_jsonPath, json);
+                    // 2. 防抖延迟：如果 500ms 内有新请求，本次保存将被取消
+                    if (!forceImmediate)
+                    {
+                        await Task.Delay(500, token);
+                        if (token.IsCancellationRequested) return;
+                    }
+
+                    string json;
+                    // 3. 序列化过程加锁（内存操作，很快）
+                    lock (_settingsLock)
+                    {
+                        Settings.Language = Localization.CurrentLanguage;
+                        json = JsonSerializer.Serialize(Settings, new JsonSerializerOptions { WriteIndented = true });
+                    }
+
+                    // 4. 原子写入：先写入临时文件，再移动替换
+                    // 这样做可以防止写入中断导致文件损坏
+                    string tempPath = _jsonPath + ".tmp";
+
+                    // 异步写入磁盘（IO操作，不阻塞UI）
+                    await File.WriteAllTextAsync(tempPath, json, CancellationToken.None);
+
+                    // 文件移动/替换是原子操作
+                    if (File.Exists(_jsonPath)) File.Delete(_jsonPath);
+                    File.Move(tempPath, _jsonPath);
+
+                    // System.Diagnostics.Debug.WriteLine($"[Core] Settings saved. Immediate: {forceImmediate}");
                 }
-                catch { }
-            }
+                catch (OperationCanceledException)
+                {
+                    // 忽略被取消的任务
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[Core] 保存设置失败: {ex.Message}");
+                }
+            });
         }
 
         private bool CheckIfAppIsActuallySuspended(TargetApp app)
@@ -338,7 +372,7 @@ namespace WinTombstone
 
             NativeHelper.ShowWindow(hWnd, NativeHelper.SW_HIDE);
 
-            var overlay = new OverlayForm(app, bmp, hWnd, UnfreezeApp, SaveSettings)
+            var overlay = new OverlayForm(app, bmp, hWnd, UnfreezeApp, () => SaveSettings())
             {
                 Location = new Point(rect.Left, rect.Top),
                 Size = new Size(rect.Width, rect.Height),

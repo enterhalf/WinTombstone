@@ -1,11 +1,5 @@
 ﻿using Microsoft.Win32;
-using System;
-using System.Collections.Generic;
 using System.Diagnostics;
-using System.Drawing;
-using System.IO;
-using System.Linq;
-using System.Windows.Forms;
 
 namespace WinTombstone
 {
@@ -145,7 +139,19 @@ namespace WinTombstone
             };
 
             dgvList.CellContentClick += DgvList_CellContentClick;
-            dgvList.CellValueChanged += (s, e) => _core.SaveSettings();
+            dgvList.CellValueChanged += (s, e) =>
+            {
+                if (e.RowIndex < 0) return;
+
+                // 获取当前变更的列名
+                string colName = dgvList.Columns[e.ColumnIndex].Name;
+
+                // 只有在修改“自动冻结(colAuto)”或“超时时间(colTimeout)”时才保存
+                if (colName == "colAuto" || colName == "colTimeout")
+                {
+                    _core.SaveSettings();
+                }
+            };
             dgvList.CurrentCellDirtyStateChanged += (s, e) =>
             {
                 if (dgvList.IsCurrentCellDirty && dgvList.CurrentCell is DataGridViewCheckBoxCell)
@@ -158,10 +164,25 @@ namespace WinTombstone
             dgvList.DragDrop += DgvList_DragDrop;
 
             this.FormClosing += (s, e) => {
-                if (e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); }
+                if (e.CloseReason == CloseReason.UserClosing)
+                {
+                    e.Cancel = true;
+                    Hide();
+                    // 隐藏时可以顺便触发一次保存，以防万一
+                    _core.SaveSettings();
+                }
+                else
+                {
+                    // 系统关机或任务管理器结束任务时的保存尝试
+                    _core.SaveSettings(forceImmediate: true);
+                }
             };
 
-            exitMenuItem.Click += (s, e) => { _core.RestoreAll(); Application.Exit(); };
+            exitMenuItem.Click += (s, e) => {
+                _core.RestoreAll();
+                _core.SaveSettings(forceImmediate: true); // 强制立即保存
+                Application.Exit();
+            };
 
             // 绑定设置菜单和按钮
             settingsMenuItemMain.Click += OpenSettings;

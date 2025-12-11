@@ -1,6 +1,4 @@
-﻿using System.Collections.Generic;
-
-namespace WinTombstone
+﻿namespace WinTombstone
 {
     public static class Localization
     {

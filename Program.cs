@@ -1,7 +1,3 @@
-using WinTombstone;
-using System;
-using System.Windows.Forms;
-
 namespace WinTombstone
 {
     static class Program
