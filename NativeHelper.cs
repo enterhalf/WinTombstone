@@ -51,22 +51,6 @@ namespace WinTombstone
         [DllImport("ntdll.dll", PreserveSig = false)]
         public static extern void NtResumeProcess(IntPtr processHandle);
 
-        // ================== SUS64.dll 旁路挂起/恢复 (Anti-Cheat Bypass) ==================
-        // 根据你的导出信息：3 ordinal -> SuspendProcess, 2 ordinal -> ResumeProcess
-         //通常这类DLL接受进程ID(int)作为参数
-        [DllImport("SUS64.dll", EntryPoint = "SuspendProcess", CallingConvention = CallingConvention.Cdecl)]
-        public static extern void Sus64Suspend(int processId);
-
-        [DllImport("SUS64.dll", EntryPoint = "ResumeProcess", CallingConvention = CallingConvention.Cdecl)]
-        public static extern void Sus64Resume(int processId);
-
-        // ================== NativeSuspend.dll 旁路挂起/恢复 (Anti-Cheat Bypass) ==================
-        //[DllImport("ProcessFreezer.dll", EntryPoint = "NativeSuspendProcess", CallingConvention = CallingConvention.Cdecl)]
-        //public static extern void Sus64Suspend(int processId);
-
-        //[DllImport("ProcessFreezer.dll", EntryPoint = "NativeResumeProcess", CallingConvention = CallingConvention.Cdecl)]
-        //public static extern void Sus64Resume(int processId);
-
         // ================== 窗口操作 ==================
         [DllImport("user32.dll")]
         public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
