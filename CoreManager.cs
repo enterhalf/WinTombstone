@@ -126,165 +126,100 @@ namespace WinTombstone
             return false;
         }
 
+
         public void FreezeApp(TargetApp app)
         {
             Console.WriteLine($"[Core] 尝试冻结: {app.AppName}");
 
+            // 1. 安全检查：黑名单或已冻结则跳过
             if (IsBlacklisted(app.ExePath) || IsBlacklisted(app.AppName + ".exe"))
             {
                 UnfreezeApp(app);
                 return;
             }
-
             if (_activeOverlays.ContainsKey(app.ExePath)) return;
 
             try
             {
                 var processes = GetProcessesByPath(app.ExePath);
-
                 if (processes.Count == 0)
                 {
                     UpdateAppState(app, false);
                     return;
                 }
 
-                // 检查是否已经是挂起状态
-                bool isExternallySuspended = false;
-                foreach (var p in processes)
-                {
-                    if (IsProcessSuspended(p))
-                    {
-                        isExternallySuspended = true;
-                        break;
-                    }
-                }
-
-                if (isExternallySuspended)
+                // 2. 状态检查：如果应用已经被外部挂起（如系统休眠），则只同步状态不截图
+                if (processes.Any(p => IsProcessSuspended(p)))
                 {
                     Console.WriteLine($"[Core] 检测到 {app.AppName} 已处于被挂起状态，跳过截图与操作，同步状态。");
                     UpdateAppState(app, true);
                     return;
                 }
 
-                // 生成截图覆盖层
+                // 3. UI 操作：生成截图覆盖层 (在冻结前完成，保证画面连贯)
                 var overlays = GenerateOverlaysForProcesses(app, processes);
                 if (overlays.Count > 0)
                 {
                     _activeOverlays[app.ExePath] = overlays;
                 }
 
-                // 执行冻结操作
+                // 4. 核心操作：冻结主进程
                 foreach (var p in processes)
                 {
-                    bool suspended = false;
-                    try
-                    {
-                        if (!p.HasExited)
-                        {
-                            // 1. 尝试标准 NT API
-                            // 注意：对于原神等有保护的进程，访问 Handle 属性可能会抛出 Win32Exception (Access Denied)
-                            NativeHelper.NtSuspendProcess(p.Handle);
-                            suspended = true;
-                        }
-                    }
-                    catch
-                    {
-                        // 忽略标准方法的错误
-                    }
-
-                    if (!suspended)
-                    {
-                        // 2. 如果标准方法失败（或访问拒绝），尝试 SUS64.dll
-                        try
-                        {
-                            NativeHelper.Sus64Suspend(p.Id);
-                            Console.WriteLine($"[Core] 使用 SUS64 冻结 PID: {p.Id}");
-                        }
-                        catch (DllNotFoundException)
-                        {
-                            Console.WriteLine("[Core] 冻结失败且未找到 SUS64.dll");
-                        }
-                        catch (Exception ex)
-                        {
-                            Console.WriteLine($"[Core] SUS64 冻结异常: {ex.Message}");
-                        }
-                    }
+                    SuspendSingleProcess(p);
                 }
 
-                // 处理联动应用
-                string mainExeName = Path.GetFileName(app.ExePath).ToLower();
-                if (Settings.LinkedApps != null && Settings.LinkedApps.ContainsKey(mainExeName))
-                {
-                    var linkedList = Settings.LinkedApps[mainExeName];
-                    foreach (var linkedExe in linkedList)
-                    {
-                        SuspendProcessByName(linkedExe);
-                    }
-                }
+                // 5. 联动操作：冻结关联应用
+                ProcessLinkedApps(app.ExePath, isSuspending: true);
 
+                // 6. 更新状态
                 UpdateAppState(app, true);
             }
             catch (Exception ex)
             {
                 Console.WriteLine($"[Core] 冻结流程失败: {ex.Message}");
+                // 发生意外错误时，尝试回滚状态
                 UnfreezeApp(app);
             }
         }
+
 
         public void UnfreezeApp(TargetApp app)
         {
             Console.WriteLine($"[Core] 尝试解冻: {app.AppName}");
 
-            var processes = GetProcessesByPath(app.ExePath);
-            foreach (var p in processes)
+            try
             {
-                bool resumed = false;
-                try
+                // 1. 核心操作：解冻主进程
+                // 即使没有找到进程，也要继续执行后续的 UI 清理
+                var processes = GetProcessesByPath(app.ExePath);
+                foreach (var p in processes)
                 {
-                    if (!p.HasExited)
+                    ResumeSingleProcess(p);
+                }
+
+                // 2. 联动操作：解冻关联应用
+                ProcessLinkedApps(app.ExePath, isSuspending: false);
+
+                // 3. UI 操作：移除覆盖层并恢复窗口位置
+                // 放在进程恢复之后，避免恢复瞬间出现无响应白屏
+                if (_activeOverlays.TryGetValue(app.ExePath, out var overlays))
+                {
+                    foreach (var overlay in overlays)
                     {
-                        // 1. 尝试标准 NT API
-                        NativeHelper.NtResumeProcess(p.Handle);
-                        resumed = true;
+                        RestoreOriginalWindow(overlay);
                     }
+                    _activeOverlays.Remove(app.ExePath);
                 }
-                catch { }
 
-                if (!resumed)
-                {
-                    // 2. 如果标准方法失败，尝试 SUS64.dll
-                    try
-                    {
-                        NativeHelper.Sus64Resume(p.Id);
-                        Console.WriteLine($"[Core] 使用 SUS64 解冻 PID: {p.Id}");
-                    }
-                    catch { }
-                }
+                // 4. 更新状态
+                app.LastActiveTime = DateTime.Now;
+                UpdateAppState(app, false);
             }
-
-            // 处理联动应用
-            string mainExeName = Path.GetFileName(app.ExePath).ToLower();
-            if (Settings.LinkedApps != null && Settings.LinkedApps.ContainsKey(mainExeName))
+            catch (Exception ex)
             {
-                var linkedList = Settings.LinkedApps[mainExeName];
-                foreach (var linkedExe in linkedList)
-                {
-                    ResumeProcessByName(linkedExe);
-                }
+                Console.WriteLine($"[Core] 解冻流程异常: {ex.Message}");
             }
-
-            // 移除覆盖层并恢复窗口位置
-            if (_activeOverlays.TryGetValue(app.ExePath, out var overlays))
-            {
-                foreach (var overlay in overlays)
-                {
-                    RestoreOriginalWindow(overlay);
-                }
-                _activeOverlays.Remove(app.ExePath);
-            }
-
-            app.LastActiveTime = DateTime.Now;
-            UpdateAppState(app, false);
         }
 
         private void SuspendProcessByName(string exeName)
@@ -684,5 +619,91 @@ namespace WinTombstone
             }
             return false;
         }
+        /// <summary>
+        /// 处理联动应用的挂起或恢复
+        /// </summary>
+        private void ProcessLinkedApps(string mainExePath, bool isSuspending)
+        {
+            if (Settings.LinkedApps == null) return;
+
+            string mainExeName = Path.GetFileName(mainExePath).ToLower();
+            if (!Settings.LinkedApps.ContainsKey(mainExeName)) return;
+
+            var linkedList = Settings.LinkedApps[mainExeName];
+            foreach (var linkedExe in linkedList)
+            {
+                if (string.IsNullOrWhiteSpace(linkedExe) || IsBlacklisted(linkedExe)) continue;
+
+                string nameNoExt = Path.GetFileNameWithoutExtension(linkedExe);
+                try
+                {
+                    var processes = Process.GetProcessesByName(nameNoExt);
+                    foreach (var p in processes)
+                    {
+                        if (isSuspending)
+                            SuspendSingleProcess(p);
+                        else
+                            ResumeSingleProcess(p);
+                    }
+                }
+                catch { /* 忽略无法获取联动进程的错误 */ }
+            }
+        }
+
+        /// <summary>
+        /// 挂起单个进程：优先使用 NT API，失败则降级使用 SUS64
+        /// </summary>
+        private void SuspendSingleProcess(Process p)
+        {
+            try
+            {
+                if (p.HasExited) return;
+
+                // 方案 A: 标准 NT API
+                try
+                {
+                    NativeHelper.NtSuspendProcess(p.Handle);
+                    return; // 成功则直接返回
+                }
+                catch { /* NT API 失败或无权限，进入方案 B */ }
+
+                // 方案 B: SUS64.dll (抗反作弊/高权限)
+                NativeHelper.Sus64Suspend(p.Id);
+                Console.WriteLine($"[Core] 使用 SUS64 冻结 PID: {p.Id}");
+            }
+            catch (Exception ex)
+            {
+                // 仅记录日志，不抛出异常阻断循环
+                Console.WriteLine($"[Core] 冻结 PID {p.Id} 失败: {ex.Message}");
+            }
+        }
+
+        /// <summary>
+        /// 恢复单个进程：优先使用 NT API，失败则降级使用 SUS64
+        /// </summary>
+        private void ResumeSingleProcess(Process p)
+        {
+            try
+            {
+                if (p.HasExited) return;
+
+                // 方案 A: 标准 NT API
+                try
+                {
+                    NativeHelper.NtResumeProcess(p.Handle);
+                    return; // 成功则直接返回
+                }
+                catch { /* NT API 失败或无权限，进入方案 B */ }
+
+                // 方案 B: SUS64.dll
+                NativeHelper.Sus64Resume(p.Id);
+                Console.WriteLine($"[Core] 使用 SUS64 解冻 PID: {p.Id}");
+            }
+            catch
+            {
+                // 恢复失败通常意味着进程已死或权限不足，忽略即可
+            }
+        }
+
     }
 }
