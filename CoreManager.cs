@@ -494,19 +494,19 @@ namespace WinTombstone
             {
                 try
                 {
-                    if (p.HasExited) continue;
+                    // 使用安全方法检查进程状态，避免直接调用 .HasExited 导致原神报错
+                    if (!IsProcessAliveSafe(p)) continue;
 
                     string currentPath = null;
 
                     // A. 尝试常规 .NET 方法 (MainModule)
-                    // 注意：对于原神等有驱动保护的游戏，这里通常会抛出 Win32Exception (Access Denied)
                     try
                     {
                         currentPath = p.MainModule?.FileName;
                     }
                     catch { }
 
-                    // B. 如果常规方法失败，使用 Native API (PROCESS_QUERY_LIMITED_INFORMATION) 读取
+                    // B. 如果常规方法失败，使用 Native API 读取
                     if (string.IsNullOrEmpty(currentPath))
                     {
                         currentPath = GetSafeProcessPath(p.Id);
@@ -527,7 +527,7 @@ namespace WinTombstone
 
             if (result.Count == 0) return result;
 
-            // 以下是原有的子进程查找逻辑，保持不变
+            // 获取子进程逻辑
             var parentChildMap = NativeHelper.GetProcessParentChildrenMap();
             var pidsToProcess = new Queue<int>(result.Select(p => p.Id));
             var allPids = new HashSet<int>(result.Select(p => p.Id));
@@ -544,20 +544,94 @@ namespace WinTombstone
                 }
             }
 
+            // --- 修复部分 ---
             // 重新构建结果列表，确保只包含存活的进程
             var finalResult = new List<Process>();
             foreach (var pid in allPids)
             {
                 try
                 {
-                    var p = Process.GetProcessById(pid);  // todo：这里依然会报错
-                    if (!p.HasExited) finalResult.Add(p);
+                    var p = Process.GetProcessById(pid);
+
+                    // 关键修复：这里不能直接用 p.HasExited，否则受保护进程会抛出 Win32Exception
+                    if (IsProcessAliveSafe(p))
+                    {
+                        finalResult.Add(p);
+                    }
+                }
+                catch (ArgumentException)
+                {
+                    // 进程确实不存在了 (GetProcessById 抛出)
+                }
+                catch (System.ComponentModel.Win32Exception)
+                {
+                    // 极端情况：连获取 Process 对象都被拒绝。
+                    // 这种情况下我们无法将对象加入 List<Process>，只能跳过。
+                    // 但通常 Win32Exception 发生在访问属性时，而不是 GetProcessById 时。
                 }
                 catch { }
             }
             return finalResult;
         }
 
+        /// <summary>
+        /// 安全地检查进程是否存活，兼容受保护的反作弊进程
+        /// </summary>
+        private bool IsProcessAliveSafe(Process p)
+        {
+            try
+            {
+                // 尝试常规方法
+                return !p.HasExited;
+            }
+            catch (System.ComponentModel.Win32Exception)
+            {
+                // 捕获 Access Denied 异常 (通常是 Error Code 5)
+                // 这意味着进程存在（否则会是 ArgumentException 或 InvalidOperation），但我们没有权限读取状态。
+                // 使用 LIMITED_INFORMATION 权限再次确认它是否真的活着。
+                return IsProcessRunningViaNative(p.Id);
+            }
+            catch (InvalidOperationException)
+            {
+                // 进程对象已失效
+                return false;
+            }
+            catch
+            {
+                // 其他未知错误，保守返回 false
+                return false;
+            }
+        }
+
+        private bool IsProcessRunningViaNative(int pid)
+        {
+            IntPtr hProcess = IntPtr.Zero;
+            try
+            {
+                // 使用 PROCESS_QUERY_LIMITED_INFORMATION (0x1000) 打开句柄
+                // 这是绕过 Anti-Cheat 验证进程是否存在的标准方法
+                hProcess = NativeHelper.OpenProcess(NativeHelper.PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+
+                // 如果能拿到句柄，说明进程肯定活着
+                if (hProcess != IntPtr.Zero)
+                {
+                    // 可选：在这里还可以调用 GetExitCodeProcess 进一步确认，
+                    // 但通常能 Open 成功且 pid 没被复用，就是活着的。
+                    return true;
+                }
+            }
+            catch { }
+            finally
+            {
+                if (hProcess != IntPtr.Zero) NativeHelper.CloseHandle(hProcess);
+            }
+
+            // 如果连 Limited 权限都拿不到，但在 HasExited 抛出了 AccessDenied，
+            // 99% 的情况是进程活着。为了不漏掉游戏，这里可以返回 true。
+            // 但为了严谨，如果你确信 OpenProcess 失败意味着真的无法操作，返回 false 也可以。
+            // 针对原神：OpenProcess(LIMITED) 通常是成功的。
+            return false;
+        }
         // 新增辅助函数：用于绕过权限限制获取进程路径
         private string GetSafeProcessPath(int pid)
         {
