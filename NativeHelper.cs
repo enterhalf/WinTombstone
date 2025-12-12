@@ -1,9 +1,55 @@
 ﻿using System.Runtime.InteropServices;
+using System.Text;
 
 namespace WinTombstone
 {
     public static class NativeHelper
     {
+        // ================== 进程路径获取 (新增修复) ==================
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern IntPtr OpenProcess(uint processAccess, bool bInheritHandle, int processId);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool QueryFullProcessImageName(IntPtr hProcess, int dwFlags, StringBuilder lpExeName, ref int lpdwSize);
+
+        public const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+
+        /// <summary>
+        ///即使在受限权限下也能获取进程路径的健壮方法
+        /// </summary>
+        public static string GetRealProcessPath(int processId)
+        {
+            try
+            {
+                // 尝试使用低权限标志打开进程
+                IntPtr hProcess = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, processId);
+                if (hProcess != IntPtr.Zero)
+                {
+                    try
+                    {
+                        StringBuilder buffer = new StringBuilder(1024);
+                        int size = buffer.Capacity;
+                        if (QueryFullProcessImageName(hProcess, 0, buffer, ref size))
+                        {
+                            return buffer.ToString();
+                        }
+                    }
+                    finally
+                    {
+                        CloseHandle(hProcess);
+                    }
+                }
+
+                // 如果API失败，回退到 .NET 原生方法（虽然可能失败，但作为最后的尝试）
+                return System.Diagnostics.Process.GetProcessById(processId).MainModule?.FileName;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
         // ================== 进程挂起/恢复 ==================
         [DllImport("ntdll.dll", PreserveSig = false)]
         public static extern void NtSuspendProcess(IntPtr processHandle);
@@ -58,9 +104,10 @@ namespace WinTombstone
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool Process32Next(IntPtr hSnapshot, ref PROCESSENTRY32 lppe);
 
+        // 注意：此处改为 public 以供其他方法复用
         [DllImport("kernel32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool CloseHandle(IntPtr hObject);
+        public static extern bool CloseHandle(IntPtr hObject);
 
         private const uint TH32CS_SNAPPROCESS = 0x00000002;
 
@@ -198,8 +245,6 @@ namespace WinTombstone
                 if (pid == processId && IsWindowVisible(hWnd))
                 {
                     GetWindowRect(hWnd, out RECT r);
-                    // 即使 Width/Height 对于最小化窗口不准确，我们也先收集起来
-                    // 在 CoreManager 层面再具体判断 IsIconic
                     if (r.Right - r.Left != 0 || r.Bottom - r.Top != 0)
                     {
                         handles.Add(hWnd);

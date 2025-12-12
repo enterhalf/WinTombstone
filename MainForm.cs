@@ -298,11 +298,16 @@ namespace WinTombstone
             if (hWnd == IntPtr.Zero) return;
 
             NativeHelper.GetWindowThreadProcessId(hWnd, out uint pid);
-            string path;
-            try { path = Process.GetProcessById((int)pid).MainModule?.FileName; }
-            catch { return; }
 
-            if (string.IsNullOrEmpty(path)) return;
+            // 修复：使用 NativeHelper 获取路径，避免因权限问题导致 MainModule 抛出异常
+            string path = NativeHelper.GetRealProcessPath((int)pid);
+
+            if (string.IsNullOrEmpty(path))
+            {
+                // 如果实在获取不到路径，可以在这里记录日志或者播放错误提示音
+                System.Diagnostics.Debug.WriteLine($"[Error] 无法获取进程路径, PID: {pid}");
+                return;
+            }
 
             // 检查黑名单
             if (_core.IsBlacklisted(path))
