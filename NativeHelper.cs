@@ -154,6 +154,9 @@ namespace WinTombstone
             return map;
         }
 
+        // for SeDebugPrivilege
+        public const uint PROCESS_ALL_ACCESS = 0x1F0FFF;
+
         // ================== 原有辅助方法 ==================
 
         [DllImport("user32.dll")]

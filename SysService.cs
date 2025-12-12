@@ -114,21 +114,28 @@ namespace WinTombstone
         {
             try
             {
-                IntPtr hProcess = NativeHelper.OpenProcess(0x0800, false, pid);
+                // 修改：使用 PROCESS_ALL_ACCESS (0x1F0FFF) 配合 SeDebugPrivilege
+                // 这样可以绕过常规的 ACL 检查，强制获取句柄
+                IntPtr hProcess = NativeHelper.OpenProcess(NativeHelper.PROCESS_ALL_ACCESS, false, pid);
                 if (hProcess != IntPtr.Zero)
                 {
                     NativeHelper.NtSuspendProcess(hProcess);
                     NativeHelper.CloseHandle(hProcess);
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                // 可以在此处记录日志调试
+                // EventLog.WriteEntry("WinTombstoneService", $"Suspend error: {ex.Message}", EventLogEntryType.Warning);
+            }
         }
 
         private void DoResume(int pid)
         {
             try
             {
-                IntPtr hProcess = NativeHelper.OpenProcess(0x0800, false, pid);
+                // 修改：同样使用最高权限打开句柄
+                IntPtr hProcess = NativeHelper.OpenProcess(NativeHelper.PROCESS_ALL_ACCESS, false, pid);
                 if (hProcess != IntPtr.Zero)
                 {
                     NativeHelper.NtResumeProcess(hProcess);
@@ -137,6 +144,8 @@ namespace WinTombstone
             }
             catch { }
         }
+
+        // ================= NATIVE / PRIVILEGE METHODS =================
 
         [DllImport("advapi32.dll", SetLastError = true)]
         private static extern bool OpenProcessToken(IntPtr ProcessHandle, uint DesiredAccess, out IntPtr TokenHandle);
@@ -155,22 +164,53 @@ namespace WinTombstone
             public int Attributes;
         }
 
+        private const int SE_PRIVILEGE_ENABLED = 0x00000002;
+        private const uint TOKEN_ADJUST_PRIVILEGES = 0x0020;
+        private const uint TOKEN_QUERY = 0x0008;
+
+        /// <summary>
+        /// 启用当前进程的 SeDebugPrivilege，允许访问系统级或其他用户的高权限进程
+        /// </summary>
         private static void EnableDebugPrivilege()
         {
+            IntPtr hToken = IntPtr.Zero;
             try
             {
-                IntPtr hToken;
-                if (!OpenProcessToken(Process.GetCurrentProcess().Handle, 0x0020 | 0x0008, out hToken)) return;
+                // 1. 打开当前进程的令牌
+                if (!OpenProcessToken(Process.GetCurrentProcess().Handle, TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, out hToken))
+                {
+                    return;
+                }
 
-                TOKEN_PRIVILEGES tp;
+                // 2. 查找 SeDebugPrivilege 的 LUID
+                TOKEN_PRIVILEGES tp = new TOKEN_PRIVILEGES();
                 tp.PrivilegeCount = 1;
-                tp.Attributes = 0x00000002; // SE_PRIVILEGE_ENABLED
-                LookupPrivilegeValue(null, "SeDebugPrivilege", out tp.Luid);
+                tp.Attributes = SE_PRIVILEGE_ENABLED;
 
-                AdjustTokenPrivileges(hToken, false, ref tp, 0, IntPtr.Zero, IntPtr.Zero);
-                NativeHelper.CloseHandle(hToken);
+                if (!LookupPrivilegeValue(null, "SeDebugPrivilege", out tp.Luid))
+                {
+                    return;
+                }
+
+                // 3. 调整令牌权限
+                // 注意：如果 AdjustTokenPrivileges 返回 true，仍需检查 GetLastError 确保不是 ERROR_NOT_ALL_ASSIGNED
+                // 但对于 SYSTEM 服务，通常都会成功
+                if (!AdjustTokenPrivileges(hToken, false, ref tp, 0, IntPtr.Zero, IntPtr.Zero))
+                {
+                    // 提权失败
+                }
             }
-            catch { }
+            catch
+            {
+                // 忽略异常，尽力而为
+            }
+            finally
+            {
+                if (hToken != IntPtr.Zero)
+                {
+                    NativeHelper.CloseHandle(hToken);
+                }
+            }
         }
     }
 }
