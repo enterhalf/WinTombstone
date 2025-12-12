@@ -1,6 +1,7 @@
 ﻿using System.Diagnostics;
-using System.Text.Json;
 using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
 
 namespace WinTombstone
 {
@@ -473,20 +474,63 @@ namespace WinTombstone
         private List<Process> GetProcessesByPath(string exePath)
         {
             var result = new List<Process>();
+            if (string.IsNullOrWhiteSpace(exePath)) return result;
+
             string targetName = Path.GetFileNameWithoutExtension(exePath);
-            var rootProcesses = Process.GetProcessesByName(targetName)
-                .Where(p =>
+
+            // 1. 优先尝试通过名称获取（速度快）
+            var candidates = Process.GetProcessesByName(targetName).ToList();
+
+            // 2. 如果通过名称没找到，尝试扫描所有进程（作为兜底，解决进程名与文件名不一致的情况）
+            if (candidates.Count == 0)
+            {
+                try { candidates.AddRange(Process.GetProcesses()); } catch { }
+            }
+
+            // 去重，防止重复处理
+            var distinctCandidates = candidates.GroupBy(p => p.Id).Select(g => g.First()).ToList();
+
+            foreach (var p in distinctCandidates)
+            {
+                try
                 {
-                    try { return string.Equals(p.MainModule?.FileName, exePath, StringComparison.OrdinalIgnoreCase); }
-                    catch { return false; }
-                })
-                .ToList();
+                    if (p.HasExited) continue;
 
-            if (rootProcesses.Count == 0) return result;
+                    string currentPath = null;
 
+                    // A. 尝试常规 .NET 方法 (MainModule)
+                    // 注意：对于原神等有驱动保护的游戏，这里通常会抛出 Win32Exception (Access Denied)
+                    try
+                    {
+                        currentPath = p.MainModule?.FileName;
+                    }
+                    catch { }
+
+                    // B. 如果常规方法失败，使用 Native API (PROCESS_QUERY_LIMITED_INFORMATION) 读取
+                    if (string.IsNullOrEmpty(currentPath))
+                    {
+                        currentPath = GetSafeProcessPath(p.Id);
+                    }
+
+                    // 路径匹配
+                    if (!string.IsNullOrEmpty(currentPath) &&
+                        string.Equals(currentPath, exePath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        result.Add(p);
+                    }
+                }
+                catch
+                {
+                    // 忽略单个进程的检查错误
+                }
+            }
+
+            if (result.Count == 0) return result;
+
+            // 以下是原有的子进程查找逻辑，保持不变
             var parentChildMap = NativeHelper.GetProcessParentChildrenMap();
-            var pidsToProcess = new Queue<int>(rootProcesses.Select(p => p.Id));
-            var allPids = new HashSet<int>(rootProcesses.Select(p => p.Id));
+            var pidsToProcess = new Queue<int>(result.Select(p => p.Id));
+            var allPids = new HashSet<int>(result.Select(p => p.Id));
 
             while (pidsToProcess.Count > 0)
             {
@@ -500,18 +544,49 @@ namespace WinTombstone
                 }
             }
 
+            // 重新构建结果列表，确保只包含存活的进程
+            var finalResult = new List<Process>();
             foreach (var pid in allPids)
             {
                 try
                 {
-                    var p = Process.GetProcessById(pid);
-                    if (!p.HasExited) result.Add(p);
+                    var p = Process.GetProcessById(pid);  // todo：这里依然会报错
+                    if (!p.HasExited) finalResult.Add(p);
                 }
                 catch { }
             }
-            return result;
+            return finalResult;
         }
 
+        // 新增辅助函数：用于绕过权限限制获取进程路径
+        private string GetSafeProcessPath(int pid)
+        {
+            IntPtr hProcess = IntPtr.Zero;
+            try
+            {
+                // 使用 LIMITED_INFORMATION 权限打开进程，这是绕过 Anti-Cheat 读取路径的关键
+                hProcess = NativeHelper.OpenProcess(NativeHelper.PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+                if (hProcess == IntPtr.Zero) return null;
+
+                StringBuilder buffer = new StringBuilder(1024);
+                int size = buffer.Capacity;
+
+                // 使用 QueryFullProcessImageName 获取路径
+                if (NativeHelper.QueryFullProcessImageName(hProcess, 0, buffer, ref size))
+                {
+                    return buffer.ToString();
+                }
+            }
+            catch
+            {
+                return null;
+            }
+            finally
+            {
+                if (hProcess != IntPtr.Zero) NativeHelper.CloseHandle(hProcess);
+            }
+            return null;
+        }
         private bool IsProcessSuspended(Process process)
         {
             try
