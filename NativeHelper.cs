@@ -1,4 +1,5 @@
-﻿using System.Runtime.InteropServices;
+﻿using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace WinTombstone
@@ -14,6 +15,8 @@ namespace WinTombstone
         public static extern bool QueryFullProcessImageName(IntPtr hProcess, int dwFlags, StringBuilder lpExeName, ref int lpdwSize);
 
         public const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+        // 新增：用于强行操作的最高权限掩码
+        public const uint PROCESS_ALL_ACCESS = 0x1F0FFF;
 
         public static string GetRealProcessPath(int processId)
         {
@@ -51,21 +54,53 @@ namespace WinTombstone
         [DllImport("ntdll.dll", PreserveSig = false)]
         public static extern void NtResumeProcess(IntPtr processHandle);
 
-        // ================== SUS64.dll 旁路挂起/恢复 (Anti-Cheat Bypass) ==================
-        // 根据你的导出信息：3 ordinal -> SuspendProcess, 2 ordinal -> ResumeProcess
-         //通常这类DLL接受进程ID(int)作为参数
-        [DllImport("SUS64.dll", EntryPoint = "SuspendProcess", CallingConvention = CallingConvention.Cdecl)]
-        public static extern void Sus64Suspend(int processId);
+        // ================== 提权相关 (新增) ==================
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern bool OpenProcessToken(IntPtr ProcessHandle, uint DesiredAccess, out IntPtr TokenHandle);
 
-        [DllImport("SUS64.dll", EntryPoint = "ResumeProcess", CallingConvention = CallingConvention.Cdecl)]
-        public static extern void Sus64Resume(int processId);
+        [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Auto)]
+        private static extern bool LookupPrivilegeValue(string lpSystemName, string lpName, out long lpLuid);
 
-        // ================== NativeSuspend.dll 旁路挂起/恢复 (Anti-Cheat Bypass) ==================
-        //[DllImport("ProcessFreezer.dll", EntryPoint = "NativeSuspendProcess", CallingConvention = CallingConvention.Cdecl)]
-        //public static extern void Sus64Suspend(int processId);
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern bool AdjustTokenPrivileges(IntPtr TokenHandle, bool DisableAllPrivileges, ref TOKEN_PRIVILEGES NewState, uint BufferLength, IntPtr PreviousState, IntPtr ReturnLength);
 
-        //[DllImport("ProcessFreezer.dll", EntryPoint = "NativeResumeProcess", CallingConvention = CallingConvention.Cdecl)]
-        //public static extern void Sus64Resume(int processId);
+        [StructLayout(LayoutKind.Sequential, Pack = 1)]
+        private struct TOKEN_PRIVILEGES
+        {
+            public int PrivilegeCount;
+            public long Luid;
+            public int Attributes;
+        }
+
+        private const int SE_PRIVILEGE_ENABLED = 0x00000002;
+        private const uint TOKEN_ADJUST_PRIVILEGES = 0x0020;
+        private const uint TOKEN_QUERY = 0x0008;
+        /// <summary>
+        /// 启用当前进程的 SeDebugPrivilege，允许访问系统级或其他用户的高权限进程
+        /// </summary>
+        public static void EnableDebugPrivilege()
+        {
+            IntPtr hToken = IntPtr.Zero;
+            try
+            {
+                if (!OpenProcessToken(Process.GetCurrentProcess().Handle, TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, out hToken))
+                    return;
+
+                TOKEN_PRIVILEGES tp = new TOKEN_PRIVILEGES();
+                tp.PrivilegeCount = 1;
+                tp.Attributes = SE_PRIVILEGE_ENABLED;
+
+                if (!LookupPrivilegeValue(null, "SeDebugPrivilege", out tp.Luid))
+                    return;
+
+                AdjustTokenPrivileges(hToken, false, ref tp, 0, IntPtr.Zero, IntPtr.Zero);
+            }
+            catch { }
+            finally
+            {
+                if (hToken != IntPtr.Zero) CloseHandle(hToken);
+            }
+        }
 
         // ================== 窗口操作 ==================
         [DllImport("user32.dll")]

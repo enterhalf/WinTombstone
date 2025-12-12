@@ -29,6 +29,8 @@ namespace WinTombstone
 
         public CoreManager()
         {
+            // 尝试提升当前进程权限 (SeDebugPrivilege)
+            NativeHelper.EnableDebugPrivilege();
             LoadSettings();
         }
 
@@ -221,65 +223,82 @@ namespace WinTombstone
                 Console.WriteLine($"[Core] 解冻流程异常: {ex.Message}");
             }
         }
-
-        private void SuspendProcessByName(string exeName)
+        /// <summary>
+        /// 挂起单个进程：优先使用 .NET Handle，失败则使用 PROCESS_ALL_ACCESS 重新打开句柄
+        /// </summary>
+        private void SuspendSingleProcess(Process p)
         {
-            if (string.IsNullOrWhiteSpace(exeName)) return;
-            if (IsBlacklisted(exeName)) return;
-
-            string nameNoExt = Path.GetFileNameWithoutExtension(exeName);
             try
             {
-                var processes = Process.GetProcessesByName(nameNoExt);
-                foreach (var p in processes)
-                {
-                    bool suspended = false;
-                    try
-                    {
-                        if (!p.HasExited)
-                        {
-                            NativeHelper.NtSuspendProcess(p.Handle);
-                            suspended = true;
-                        }
-                    }
-                    catch { }
+                if (p.HasExited) return;
 
-                    if (!suspended)
+                // 方案 A: 尝试直接使用 .NET 封装的 Handle (通常权限较低)
+                try
+                {
+                    NativeHelper.NtSuspendProcess(p.Handle);
+                    return;
+                }
+                catch { /* 权限不足，进入方案 B */ }
+
+                // 方案 B: 使用 SeDebugPrivilege + PROCESS_ALL_ACCESS 强行获取句柄
+                IntPtr hProcess = IntPtr.Zero;
+                try
+                {
+                    hProcess = NativeHelper.OpenProcess(NativeHelper.PROCESS_ALL_ACCESS, false, p.Id);
+                    if (hProcess != IntPtr.Zero)
                     {
-                        try { NativeHelper.Sus64Suspend(p.Id); } catch { }
+                        NativeHelper.NtSuspendProcess(hProcess);
+                        Console.WriteLine($"[Core] 强行挂起 PID: {p.Id}");
                     }
                 }
+                finally
+                {
+                    if (hProcess != IntPtr.Zero) NativeHelper.CloseHandle(hProcess);
+                }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[Core] 挂起 PID {p.Id} 失败: {ex.Message}");
+            }
         }
 
-        private void ResumeProcessByName(string exeName)
+        /// <summary>
+        /// 恢复单个进程：优先使用 .NET Handle，失败则使用 PROCESS_ALL_ACCESS 重新打开句柄
+        /// </summary>
+        private void ResumeSingleProcess(Process p)
         {
-            if (string.IsNullOrWhiteSpace(exeName)) return;
-            string nameNoExt = Path.GetFileNameWithoutExtension(exeName);
             try
             {
-                var processes = Process.GetProcessesByName(nameNoExt);
-                foreach (var p in processes)
-                {
-                    bool resumed = false;
-                    try
-                    {
-                        if (!p.HasExited)
-                        {
-                            NativeHelper.NtResumeProcess(p.Handle);
-                            resumed = true;
-                        }
-                    }
-                    catch { }
+                if (p.HasExited) return;
 
-                    if (!resumed)
+                // 方案 A: 尝试直接使用 .NET 封装的 Handle
+                try
+                {
+                    NativeHelper.NtResumeProcess(p.Handle);
+                    return;
+                }
+                catch { /* 权限不足，进入方案 B */ }
+
+                // 方案 B: 使用 SeDebugPrivilege + PROCESS_ALL_ACCESS 强行获取句柄
+                IntPtr hProcess = IntPtr.Zero;
+                try
+                {
+                    hProcess = NativeHelper.OpenProcess(NativeHelper.PROCESS_ALL_ACCESS, false, p.Id);
+                    if (hProcess != IntPtr.Zero)
                     {
-                        try { NativeHelper.Sus64Resume(p.Id); } catch { }
+                        NativeHelper.NtResumeProcess(hProcess);
+                        Console.WriteLine($"[Core] 强行恢复 PID: {p.Id}");
                     }
                 }
+                finally
+                {
+                    if (hProcess != IntPtr.Zero) NativeHelper.CloseHandle(hProcess);
+                }
             }
-            catch { }
+            catch
+            {
+                // 恢复失败通常意味着进程已死或权限绝对不足
+            }
         }
 
         public void RestoreAll()
@@ -649,61 +668,5 @@ namespace WinTombstone
                 catch { /* 忽略无法获取联动进程的错误 */ }
             }
         }
-
-        /// <summary>
-        /// 挂起单个进程：优先使用 NT API，失败则降级使用 SUS64
-        /// </summary>
-        private void SuspendSingleProcess(Process p)
-        {
-            try
-            {
-                if (p.HasExited) return;
-
-                // 方案 A: 标准 NT API
-                try
-                {
-                    NativeHelper.NtSuspendProcess(p.Handle);
-                    return; // 成功则直接返回
-                }
-                catch { /* NT API 失败或无权限，进入方案 B */ }
-
-                // 方案 B: SUS64.dll (抗反作弊/高权限)
-                NativeHelper.Sus64Suspend(p.Id);
-                Console.WriteLine($"[Core] 使用 SUS64 冻结 PID: {p.Id}");
-            }
-            catch (Exception ex)
-            {
-                // 仅记录日志，不抛出异常阻断循环
-                Console.WriteLine($"[Core] 冻结 PID {p.Id} 失败: {ex.Message}");
-            }
-        }
-
-        /// <summary>
-        /// 恢复单个进程：优先使用 NT API，失败则降级使用 SUS64
-        /// </summary>
-        private void ResumeSingleProcess(Process p)
-        {
-            try
-            {
-                if (p.HasExited) return;
-
-                // 方案 A: 标准 NT API
-                try
-                {
-                    NativeHelper.NtResumeProcess(p.Handle);
-                    return; // 成功则直接返回
-                }
-                catch { /* NT API 失败或无权限，进入方案 B */ }
-
-                // 方案 B: SUS64.dll
-                NativeHelper.Sus64Resume(p.Id);
-                Console.WriteLine($"[Core] 使用 SUS64 解冻 PID: {p.Id}");
-            }
-            catch
-            {
-                // 恢复失败通常意味着进程已死或权限不足，忽略即可
-            }
-        }
-
     }
 }
