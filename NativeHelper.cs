@@ -5,7 +5,7 @@ namespace WinTombstone
 {
     public static class NativeHelper
     {
-        // ================== 进程路径获取 (新增修复) ==================
+        // ================== 进程路径获取 ==================
         [DllImport("kernel32.dll", SetLastError = true)]
         public static extern IntPtr OpenProcess(uint processAccess, bool bInheritHandle, int processId);
 
@@ -15,14 +15,10 @@ namespace WinTombstone
 
         public const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
 
-        /// <summary>
-        ///即使在受限权限下也能获取进程路径的健壮方法
-        /// </summary>
         public static string GetRealProcessPath(int processId)
         {
             try
             {
-                // 尝试使用低权限标志打开进程
                 IntPtr hProcess = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, processId);
                 if (hProcess != IntPtr.Zero)
                 {
@@ -40,8 +36,6 @@ namespace WinTombstone
                         CloseHandle(hProcess);
                     }
                 }
-
-                // 如果API失败，回退到 .NET 原生方法（虽然可能失败，但作为最后的尝试）
                 return System.Diagnostics.Process.GetProcessById(processId).MainModule?.FileName;
             }
             catch
@@ -50,12 +44,21 @@ namespace WinTombstone
             }
         }
 
-        // ================== 进程挂起/恢复 ==================
+        // ================== Windows 原生挂起/恢复 ==================
         [DllImport("ntdll.dll", PreserveSig = false)]
         public static extern void NtSuspendProcess(IntPtr processHandle);
 
         [DllImport("ntdll.dll", PreserveSig = false)]
         public static extern void NtResumeProcess(IntPtr processHandle);
+
+        // ================== SUS64.dll 旁路挂起/恢复 (Anti-Cheat Bypass) ==================
+        // 根据你的导出信息：3 ordinal -> SuspendProcess, 2 ordinal -> ResumeProcess
+        // 通常这类DLL接受进程ID(int)作为参数
+        [DllImport("SUS64.dll", EntryPoint = "SuspendProcess", CallingConvention = CallingConvention.Cdecl)]
+        public static extern void Sus64Suspend(int processId);
+
+        [DllImport("SUS64.dll", EntryPoint = "ResumeProcess", CallingConvention = CallingConvention.Cdecl)]
+        public static extern void Sus64Resume(int processId);
 
         // ================== 窗口操作 ==================
         [DllImport("user32.dll")]
@@ -104,7 +107,6 @@ namespace WinTombstone
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool Process32Next(IntPtr hSnapshot, ref PROCESSENTRY32 lppe);
 
-        // 注意：此处改为 public 以供其他方法复用
         [DllImport("kernel32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
         public static extern bool CloseHandle(IntPtr hObject);

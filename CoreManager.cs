@@ -67,7 +67,6 @@ namespace WinTombstone
 
         public void SaveSettings(bool forceImmediate = false)
         {
-            // 1. 如果不是强制保存，取消之前的挂起任务（防抖）
             if (!forceImmediate)
             {
                 _saveCts?.Cancel();
@@ -80,7 +79,6 @@ namespace WinTombstone
             {
                 try
                 {
-                    // 2. 防抖延迟：如果 500ms 内有新请求，本次保存将被取消
                     if (!forceImmediate)
                     {
                         await Task.Delay(500, token);
@@ -88,34 +86,19 @@ namespace WinTombstone
                     }
 
                     string json;
-                    // 3. 序列化过程加锁（内存操作，很快）
                     lock (_settingsLock)
                     {
                         Settings.Language = Localization.CurrentLanguage;
                         json = JsonSerializer.Serialize(Settings, new JsonSerializerOptions { WriteIndented = true });
                     }
 
-                    // 4. 原子写入：先写入临时文件，再移动替换
-                    // 这样做可以防止写入中断导致文件损坏
                     string tempPath = _jsonPath + ".tmp";
-
-                    // 异步写入磁盘（IO操作，不阻塞UI）
                     await File.WriteAllTextAsync(tempPath, json, CancellationToken.None);
 
-                    // 文件移动/替换是原子操作
                     if (File.Exists(_jsonPath)) File.Delete(_jsonPath);
                     File.Move(tempPath, _jsonPath);
-
-                    // System.Diagnostics.Debug.WriteLine($"[Core] Settings saved. Immediate: {forceImmediate}");
                 }
-                catch (OperationCanceledException)
-                {
-                    // 忽略被取消的任务
-                }
-                catch (Exception ex)
-                {
-                    Console.WriteLine($"[Core] 保存设置失败: {ex.Message}");
-                }
+                catch { }
             });
         }
 
@@ -164,6 +147,7 @@ namespace WinTombstone
                     return;
                 }
 
+                // 检查是否已经是挂起状态
                 bool isExternallySuspended = false;
                 foreach (var p in processes)
                 {
@@ -181,22 +165,52 @@ namespace WinTombstone
                     return;
                 }
 
+                // 生成截图覆盖层
                 var overlays = GenerateOverlaysForProcesses(app, processes);
                 if (overlays.Count > 0)
                 {
                     _activeOverlays[app.ExePath] = overlays;
                 }
 
+                // 执行冻结操作
                 foreach (var p in processes)
                 {
+                    bool suspended = false;
                     try
                     {
                         if (!p.HasExited)
+                        {
+                            // 1. 尝试标准 NT API
+                            // 注意：对于原神等有保护的进程，访问 Handle 属性可能会抛出 Win32Exception (Access Denied)
                             NativeHelper.NtSuspendProcess(p.Handle);
+                            suspended = true;
+                        }
                     }
-                    catch { }
+                    catch
+                    {
+                        // 忽略标准方法的错误
+                    }
+
+                    if (!suspended)
+                    {
+                        // 2. 如果标准方法失败（或访问拒绝），尝试 SUS64.dll
+                        try
+                        {
+                            NativeHelper.Sus64Suspend(p.Id);
+                            Console.WriteLine($"[Core] 使用 SUS64 冻结 PID: {p.Id}");
+                        }
+                        catch (DllNotFoundException)
+                        {
+                            Console.WriteLine("[Core] 冻结失败且未找到 SUS64.dll");
+                        }
+                        catch (Exception ex)
+                        {
+                            Console.WriteLine($"[Core] SUS64 冻结异常: {ex.Message}");
+                        }
+                    }
                 }
 
+                // 处理联动应用
                 string mainExeName = Path.GetFileName(app.ExePath).ToLower();
                 if (Settings.LinkedApps != null && Settings.LinkedApps.ContainsKey(mainExeName))
                 {
@@ -211,7 +225,7 @@ namespace WinTombstone
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[Core] 冻结失败: {ex.Message}");
+                Console.WriteLine($"[Core] 冻结流程失败: {ex.Message}");
                 UnfreezeApp(app);
             }
         }
@@ -223,14 +237,31 @@ namespace WinTombstone
             var processes = GetProcessesByPath(app.ExePath);
             foreach (var p in processes)
             {
+                bool resumed = false;
                 try
                 {
                     if (!p.HasExited)
+                    {
+                        // 1. 尝试标准 NT API
                         NativeHelper.NtResumeProcess(p.Handle);
+                        resumed = true;
+                    }
                 }
                 catch { }
+
+                if (!resumed)
+                {
+                    // 2. 如果标准方法失败，尝试 SUS64.dll
+                    try
+                    {
+                        NativeHelper.Sus64Resume(p.Id);
+                        Console.WriteLine($"[Core] 使用 SUS64 解冻 PID: {p.Id}");
+                    }
+                    catch { }
+                }
             }
 
+            // 处理联动应用
             string mainExeName = Path.GetFileName(app.ExePath).ToLower();
             if (Settings.LinkedApps != null && Settings.LinkedApps.ContainsKey(mainExeName))
             {
@@ -241,6 +272,7 @@ namespace WinTombstone
                 }
             }
 
+            // 移除覆盖层并恢复窗口位置
             if (_activeOverlays.TryGetValue(app.ExePath, out var overlays))
             {
                 foreach (var overlay in overlays)
@@ -265,14 +297,21 @@ namespace WinTombstone
                 var processes = Process.GetProcessesByName(nameNoExt);
                 foreach (var p in processes)
                 {
+                    bool suspended = false;
                     try
                     {
                         if (!p.HasExited)
                         {
                             NativeHelper.NtSuspendProcess(p.Handle);
+                            suspended = true;
                         }
                     }
                     catch { }
+
+                    if (!suspended)
+                    {
+                        try { NativeHelper.Sus64Suspend(p.Id); } catch { }
+                    }
                 }
             }
             catch { }
@@ -287,14 +326,21 @@ namespace WinTombstone
                 var processes = Process.GetProcessesByName(nameNoExt);
                 foreach (var p in processes)
                 {
+                    bool resumed = false;
                     try
                     {
                         if (!p.HasExited)
                         {
                             NativeHelper.NtResumeProcess(p.Handle);
+                            resumed = true;
                         }
                     }
                     catch { }
+
+                    if (!resumed)
+                    {
+                        try { NativeHelper.Sus64Resume(p.Id); } catch { }
+                    }
                 }
             }
             catch { }
@@ -328,7 +374,6 @@ namespace WinTombstone
 
                         if (isMinimized)
                         {
-                            // 获取最小化窗口的还原位置
                             NativeHelper.WINDOWPLACEMENT placement = new NativeHelper.WINDOWPLACEMENT();
                             placement.length = Marshal.SizeOf(placement);
                             NativeHelper.GetWindowPlacement(hWnd, ref placement);
@@ -355,7 +400,6 @@ namespace WinTombstone
             IntPtr hPrev = NativeHelper.GetWindow(hWnd, NativeHelper.GW_HWNDPREV);
             Bitmap bmp = new Bitmap(rect.Width, rect.Height);
 
-            // 只有未最小化时才截图，否则保留黑底
             if (!isMinimized)
             {
                 using (Graphics g = Graphics.FromImage(bmp))
@@ -376,20 +420,16 @@ namespace WinTombstone
             {
                 Location = new Point(rect.Left, rect.Top),
                 Size = new Size(rect.Width, rect.Height),
-                StartPosition = FormStartPosition.Manual // 确保 Location 生效
+                StartPosition = FormStartPosition.Manual
             };
 
             if (isMinimized)
             {
-                // 关键修改：如果是最小化的，创建 Overlay 后直接设为最小化
-                // 这样它会出现在任务栏，但不会在屏幕中间闪烁
                 overlay.WindowState = FormWindowState.Minimized;
             }
 
             overlay.Show();
 
-            // 只有非最小化窗口才需要调整 Z 序
-            // 最小化窗口由操作系统管理任务栏堆叠，不需要手动插队
             if (hPrev != IntPtr.Zero && !isMinimized)
             {
                 NativeHelper.SetWindowPos(overlay.Handle, hPrev, 0, 0, 0, 0,
@@ -403,26 +443,17 @@ namespace WinTombstone
             try
             {
                 IntPtr originalHwnd = overlay.OriginalWindowHandle;
-
-                // 检查 Overlay 是否被用户最小化了
-                // 如果是最小化的，overlay.Location 会是 (-32000, -32000) 这种屏幕外坐标
                 bool isOverlayMinimized = overlay.WindowState == FormWindowState.Minimized;
 
-                // 先显示窗口 (如果是最小化的，它现在是 Visible 但 Minimized)
                 NativeHelper.ShowWindow(originalHwnd, NativeHelper.SW_SHOW);
 
-                // 如果原窗口是最小化的，或者 Overlay 当前是最小化的
-                // 我们都执行还原操作，而不是同步位置
                 if (NativeHelper.IsIconic(originalHwnd) || isOverlayMinimized)
                 {
-                    // 执行还原 + 强制前台
                     NativeHelper.ShowWindow(originalHwnd, NativeHelper.SW_RESTORE);
                     NativeHelper.SetForegroundWindow(originalHwnd);
                 }
                 else
                 {
-                    // 对于正常的窗口：同步 Overlay 的位置到原窗口
-                    // 仅当 Overlay 在屏幕上正常显示时才同步位置，避免把窗口扔到屏幕外
                     NativeHelper.SetWindowPos(originalHwnd, IntPtr.Zero,
                         overlay.Location.X, overlay.Location.Y, 0, 0,
                         NativeHelper.SWP_NOSIZE | NativeHelper.SWP_NOZORDER | NativeHelper.SWP_SHOWWINDOW | NativeHelper.SWP_NOACTIVATE);
@@ -485,6 +516,8 @@ namespace WinTombstone
         {
             try
             {
+                // 对于受保护的进程，这里的 Threads 属性访问或 Refresh 操作可能会抛出 Access Denied
+                // 如果抛出异常，我们假定它没有被挂起，或者我们无法检测
                 process.Refresh();
                 foreach (ProcessThread thread in process.Threads)
                 {
@@ -495,7 +528,11 @@ namespace WinTombstone
                     }
                 }
             }
-            catch { }
+            catch
+            {
+                // 忽略反作弊保护导致的拒绝访问，返回 false 让程序尝试执行冻结流程
+                return false;
+            }
             return false;
         }
     }
