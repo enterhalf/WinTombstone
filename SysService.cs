@@ -3,17 +3,15 @@ using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
-using System.ServiceProcess; // 必须引用此命名空间
+using System.ServiceProcess;
+using System.Text;
 
 namespace WinTombstone
 {
-    // 修改：继承自 ServiceBase
     public class SysService : ServiceBase
     {
-        private const string PIPE_NAME = "WinTombstoneSysPipe";
-        private bool _running = false;
-        private Thread _serverThread;
-        private CancellationTokenSource _cts;
+        private const string WORKER_ARG = "--sys-worker";
+        private Process _workerProcess;
 
         public SysService()
         {
@@ -22,47 +20,89 @@ namespace WinTombstone
             this.CanPauseAndContinue = false;
         }
 
-        // 修改：OnStart 是服务入口，必须快速返回，不能阻塞
+        // ================= SERVICE 控制部分 =================
+
         protected override void OnStart(string[] args)
         {
             try
             {
-                // 提升权限
-                EnableDebugPrivilege();
+                // 获取当前 EXE 的绝对路径
+                string exePath = Process.GetCurrentProcess().MainModule.FileName;
 
-                _running = true;
-                _cts = new CancellationTokenSource();
+                // 启动子进程，继承 SYSTEM 权限
+                _workerProcess = new Process();
+                _workerProcess.StartInfo.FileName = exePath;
+                _workerProcess.StartInfo.Arguments = WORKER_ARG;
+                _workerProcess.StartInfo.UseShellExecute = false;
+                _workerProcess.StartInfo.CreateNoWindow = true; // 必须无窗口
+                _workerProcess.StartInfo.WorkingDirectory = AppDomain.CurrentDomain.BaseDirectory;
 
-                // 在后台线程启动管道监听，主线程立即返回，告诉SCM服务已启动
-                _serverThread = new Thread(PipeServerLoop);
-                _serverThread.IsBackground = true;
-                _serverThread.Start();
+                // 启动
+                _workerProcess.Start();
+
+                Log("Service started, worker spawned with PID: " + _workerProcess.Id);
             }
             catch (Exception ex)
             {
-                // 记录日志或处理启动失败
-                EventLog.WriteEntry("WinTombstoneService", $"Start failed: {ex.Message}", EventLogEntryType.Error);
+                Log($"Service Start Error: {ex.Message}");
                 throw;
             }
         }
 
         protected override void OnStop()
         {
-            _running = false;
-            _cts?.Cancel();
-
-            // 此时管道可能正在阻塞等待连接，可以通过连接一次管道来打破阻塞，或者强行结束
-            // 简单处理：ServiceBase 退出后进程会结束
+            try
+            {
+                if (_workerProcess != null && !_workerProcess.HasExited)
+                {
+                    _workerProcess.Kill(); // 服务停止时强制结束 Worker
+                }
+            }
+            catch { }
         }
 
-        private void PipeServerLoop()
+        // ================= WORKER 逻辑部分 (运行在子进程中) =================
+
+        private const string PIPE_NAME = "WinTombstoneSysPipe";
+        private static bool _keepRunning = true;
+
+        public static void RunWorkerLogic()
         {
-            while (_running)
+            try
+            {
+                Log("[Worker] SYSTEM Worker Process Started.");
+
+                // 1. 提权 (SeDebugPrivilege)
+                if (EnableDebugPrivilege())
+                {
+                    Log("[Worker] SeDebugPrivilege enabled successfully.");
+                }
+                else
+                {
+                    Log("[Worker] Failed to enable SeDebugPrivilege.");
+                }
+
+                // 2. 启动管道监听
+                StartPipeServer();
+            }
+            catch (Exception ex)
+            {
+                Log($"[Worker] Fatal Crash: {ex.Message}");
+            }
+        }
+
+        private static void StartPipeServer()
+        {
+            while (_keepRunning)
             {
                 try
                 {
                     var pipeSecurity = new PipeSecurity();
-                    pipeSecurity.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.WorldSid, null), PipeAccessRights.ReadWrite, AccessControlType.Allow));
+                    // 允许所有用户 (WorldSid) 读写此管道，解决权限隔离问题
+                    pipeSecurity.AddAccessRule(new PipeAccessRule(
+                        new SecurityIdentifier(WellKnownSidType.WorldSid, null),
+                        PipeAccessRights.ReadWrite,
+                        AccessControlType.Allow));
 
                     using (var pipeServer = NamedPipeServerStreamAcl.Create(
                         PIPE_NAME,
@@ -72,80 +112,123 @@ namespace WinTombstone
                         PipeOptions.Asynchronous,
                         0, 0, pipeSecurity))
                     {
-                        // 使用 Task 以便支持取消或非阻塞检查
-                        var connectTask = Task.Factory.FromAsync(pipeServer.BeginWaitForConnection, pipeServer.EndWaitForConnection, null);
+                        // 阻塞等待连接
+                        pipeServer.WaitForConnection();
 
-                        // 等待连接或停止信号
-                        connectTask.Wait(3000);
-
-                        if (pipeServer.IsConnected)
+                        // 读取指令
+                        int command = pipeServer.ReadByte(); // 0=Suspend, 1=Resume
+                        byte[] buffer = new byte[4];
+                        if (pipeServer.Read(buffer, 0, 4) == 4)
                         {
-                            try
-                            {
-                                int command = pipeServer.ReadByte(); // 0 = Suspend, 1 = Resume
-                                int b1 = pipeServer.ReadByte();
-                                int b2 = pipeServer.ReadByte();
-                                int b3 = pipeServer.ReadByte();
-                                int b4 = pipeServer.ReadByte();
+                            int pid = BitConverter.ToInt32(buffer, 0);
+                            Log($"[Worker] Received Command: {(command == 0 ? "Freeze" : "Unfreeze")} PID: {pid}");
 
-                                int pid = b1 | (b2 << 8) | (b3 << 16) | (b4 << 24);
-
-                                if (pid > 0)
-                                {
-                                    if (command == 0) DoSuspend(pid);
-                                    else if (command == 1) DoResume(pid);
-                                }
-                            }
-                            catch { }
-                            // 完成一次请求后断开，准备下一次循环
-                            pipeServer.Disconnect();
+                            if (command == 0) DoSuspend(pid);
+                            else if (command == 1) DoResume(pid);
                         }
+
+                        // 断开
+                        pipeServer.Disconnect();
                     }
                 }
-                catch (Exception)
+                catch (Exception ex)
                 {
-                    // 防止崩溃
-                    Thread.Sleep(1000);
+                    Log($"[Worker] Pipe Loop Error: {ex.Message}");
+                    Thread.Sleep(1000); // 防止死循环占满CPU
                 }
             }
         }
 
-        private void DoSuspend(int pid)
+        private static void DoSuspend(int pid)
         {
+            IntPtr hProcess = IntPtr.Zero;
             try
             {
-                // 修改：使用 PROCESS_ALL_ACCESS (0x1F0FFF) 配合 SeDebugPrivilege
-                // 这样可以绕过常规的 ACL 检查，强制获取句柄
-                IntPtr hProcess = NativeHelper.OpenProcess(NativeHelper.PROCESS_ALL_ACCESS, false, pid);
+                // 使用 PROCESS_ALL_ACCESS 配合 SYSTEM 权限强行打开
+                hProcess = NativeHelper.OpenProcess(NativeHelper.PROCESS_ALL_ACCESS, false, pid);
                 if (hProcess != IntPtr.Zero)
                 {
                     NativeHelper.NtSuspendProcess(hProcess);
-                    NativeHelper.CloseHandle(hProcess);
+                    Log($"[Worker] Suspend Success: {pid}");
+                }
+                else
+                {
+                    Log($"[Worker] OpenProcess Failed for PID {pid}. LastError: {Marshal.GetLastWin32Error()}");
                 }
             }
             catch (Exception ex)
             {
-                // 可以在此处记录日志调试
-                // EventLog.WriteEntry("WinTombstoneService", $"Suspend error: {ex.Message}", EventLogEntryType.Warning);
+                Log($"[Worker] Suspend Exception: {ex.Message}");
+            }
+            finally
+            {
+                if (hProcess != IntPtr.Zero) NativeHelper.CloseHandle(hProcess);
             }
         }
 
-        private void DoResume(int pid)
+        private static void DoResume(int pid)
         {
+            IntPtr hProcess = IntPtr.Zero;
             try
             {
-                // 修改：同样使用最高权限打开句柄
-                IntPtr hProcess = NativeHelper.OpenProcess(NativeHelper.PROCESS_ALL_ACCESS, false, pid);
+                hProcess = NativeHelper.OpenProcess(NativeHelper.PROCESS_ALL_ACCESS, false, pid);
                 if (hProcess != IntPtr.Zero)
                 {
                     NativeHelper.NtResumeProcess(hProcess);
-                    NativeHelper.CloseHandle(hProcess);
+                    Log($"[Worker] Resume Success: {pid}");
                 }
+            }
+            catch { }
+            finally
+            {
+                if (hProcess != IntPtr.Zero) NativeHelper.CloseHandle(hProcess);
+            }
+        }
+
+        // ================= 辅助: 提权代码 =================
+
+        private static bool EnableDebugPrivilege()
+        {
+            IntPtr hToken = IntPtr.Zero;
+            try
+            {
+                if (!OpenProcessToken(Process.GetCurrentProcess().Handle, TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, out hToken))
+                    return false;
+
+                TOKEN_PRIVILEGES tp = new TOKEN_PRIVILEGES();
+                tp.PrivilegeCount = 1;
+                tp.Attributes = SE_PRIVILEGE_ENABLED;
+
+                if (!LookupPrivilegeValue(null, "SeDebugPrivilege", out tp.Luid))
+                    return false;
+
+                if (!AdjustTokenPrivileges(hToken, false, ref tp, 0, IntPtr.Zero, IntPtr.Zero))
+                    return false;
+
+                return Marshal.GetLastWin32Error() == 0; // ERROR_SUCCESS
+            }
+            catch
+            {
+                return false;
+            }
+            finally
+            {
+                if (hToken != IntPtr.Zero) NativeHelper.CloseHandle(hToken);
+            }
+        }
+
+        // 简单的文件日志，用于调试确认
+        private static void Log(string msg)
+        {
+            try
+            {
+                string logPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "WinTombstone_Worker.log");
+                File.AppendAllText(logPath, $"[{DateTime.Now}] {msg}{Environment.NewLine}");
             }
             catch { }
         }
 
-        // ================= NATIVE / PRIVILEGE METHODS =================
+        // ================= Native Declarations =================
 
         [DllImport("advapi32.dll", SetLastError = true)]
         private static extern bool OpenProcessToken(IntPtr ProcessHandle, uint DesiredAccess, out IntPtr TokenHandle);
@@ -167,50 +250,5 @@ namespace WinTombstone
         private const int SE_PRIVILEGE_ENABLED = 0x00000002;
         private const uint TOKEN_ADJUST_PRIVILEGES = 0x0020;
         private const uint TOKEN_QUERY = 0x0008;
-
-        /// <summary>
-        /// 启用当前进程的 SeDebugPrivilege，允许访问系统级或其他用户的高权限进程
-        /// </summary>
-        private static void EnableDebugPrivilege()
-        {
-            IntPtr hToken = IntPtr.Zero;
-            try
-            {
-                // 1. 打开当前进程的令牌
-                if (!OpenProcessToken(Process.GetCurrentProcess().Handle, TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, out hToken))
-                {
-                    return;
-                }
-
-                // 2. 查找 SeDebugPrivilege 的 LUID
-                TOKEN_PRIVILEGES tp = new TOKEN_PRIVILEGES();
-                tp.PrivilegeCount = 1;
-                tp.Attributes = SE_PRIVILEGE_ENABLED;
-
-                if (!LookupPrivilegeValue(null, "SeDebugPrivilege", out tp.Luid))
-                {
-                    return;
-                }
-
-                // 3. 调整令牌权限
-                // 注意：如果 AdjustTokenPrivileges 返回 true，仍需检查 GetLastError 确保不是 ERROR_NOT_ALL_ASSIGNED
-                // 但对于 SYSTEM 服务，通常都会成功
-                if (!AdjustTokenPrivileges(hToken, false, ref tp, 0, IntPtr.Zero, IntPtr.Zero))
-                {
-                    // 提权失败
-                }
-            }
-            catch
-            {
-                // 忽略异常，尽力而为
-            }
-            finally
-            {
-                if (hToken != IntPtr.Zero)
-                {
-                    NativeHelper.CloseHandle(hToken);
-                }
-            }
-        }
     }
 }

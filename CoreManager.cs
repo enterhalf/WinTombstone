@@ -342,9 +342,11 @@ namespace WinTombstone
         {
             try
             {
+                // 连接到 SYSTEM 权限的 Worker 进程 (WinTombstone.exe)
                 using (var pipeClient = new NamedPipeClientStream(".", PIPE_NAME, PipeDirection.Out))
                 {
-                    pipeClient.Connect(100); // 100ms 超时，如果服务没开则快速失败
+                    // 将超时时间增加到 300ms，以防 Worker 进程刚刚重启正在初始化
+                    pipeClient.Connect(300);
 
                     byte[] pidBytes = new byte[4];
                     pidBytes[0] = (byte)(pid & 0xFF);
@@ -359,6 +361,7 @@ namespace WinTombstone
             }
             catch
             {
+                // 连接失败通常意味着服务未启动，或者服务未能成功启动 Worker 子进程
                 return false;
             }
         }
