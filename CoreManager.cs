@@ -162,6 +162,7 @@ namespace WinTombstone
                 processes = GetProcessesByPath(app.ExePath);
                 if (processes.Count == 0)
                 {
+                    app.LastActiveTime = DateTime.Now;
                     UpdateAppState(app, false);
                     return;
                 }

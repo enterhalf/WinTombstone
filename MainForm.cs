@@ -281,7 +281,11 @@ namespace WinTombstone
             }
         }
 
-        private void RefreshGrid() => (dgvList.DataSource as BindingSource)?.ResetBindings(false);
+        private void RefreshGrid()
+        {
+            if (dgvList.IsCurrentCellInEditMode) return;
+            (dgvList.DataSource as BindingSource)?.ResetBindings(false);
+        }
 
         protected override void WndProc(ref Message m)
         {
@@ -352,18 +356,21 @@ namespace WinTombstone
             try
             {
                 IntPtr fgWin = NativeHelper.GetForegroundWindow();
-                if (fgWin == IntPtr.Zero) return;
+                string fgPath = null;
 
-                NativeHelper.GetWindowThreadProcessId(fgWin, out uint fgPid);
-                string fgPath = NativeHelper.GetRealProcessPath((int)fgPid);
-                if (string.IsNullOrEmpty(fgPath)) return;
+                if (fgWin != IntPtr.Zero)
+                {
+                    NativeHelper.GetWindowThreadProcessId(fgWin, out uint fgPid);
+                    fgPath = NativeHelper.GetRealProcessPath((int)fgPid);
+                }
 
                 TargetApp toUnfreeze = null;
                 TargetApp toFreeze = null;
 
                 foreach (var app in _core.Settings.Whitelist)
                 {
-                    bool isForeground = string.Equals(app.ExePath, fgPath, StringComparison.OrdinalIgnoreCase);
+                    bool isForeground = fgPath != null &&
+                        string.Equals(app.ExePath, fgPath, StringComparison.OrdinalIgnoreCase);
 
                     if (isForeground)
                     {
