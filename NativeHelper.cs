@@ -202,6 +202,67 @@ namespace WinTombstone
             }
         }
 
+        // ================== 鼠标捕获释放 ==================
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool ClipCursor(IntPtr lpRect);
+
+        [DllImport("user32.dll")]
+        public static extern int ShowCursor(bool bShow);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr SetCursor(IntPtr hCursor);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr LoadCursor(IntPtr hInstance, uint lpCursorName);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool ReleaseCapture();
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetCapture();
+
+        public const uint IDC_ARROW = 32512;
+        public const int CURSOR_SHOWING = 0x00000001;
+
+        [DllImport("user32.dll")]
+        public static extern bool GetCursorInfo(ref CURSORINFO pci);
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct CURSORINFO
+        {
+            public int cbSize;
+            public int flags;
+            public IntPtr hCursor;
+            public Point ptScreenPos;
+        }
+
+        public static void ForceReleaseMouse()
+        {
+            try
+            {
+                IntPtr captured = GetCapture();
+                if (captured != IntPtr.Zero)
+                    ReleaseCapture();
+
+                ClipCursor(IntPtr.Zero);
+
+                CURSORINFO ci = new CURSORINFO();
+                ci.cbSize = Marshal.SizeOf(typeof(CURSORINFO));
+                if (GetCursorInfo(ref ci))
+                {
+                    if ((ci.flags & CURSOR_SHOWING) == 0)
+                    {
+                        while (ShowCursor(true) < 0) { }
+                    }
+                }
+
+                SetCursor(LoadCursor(IntPtr.Zero, IDC_ARROW));
+            }
+            catch { }
+        }
+
         // ================== 原有辅助方法 ==================
 
         [DllImport("user32.dll")]

@@ -192,6 +192,8 @@ namespace WinTombstone
                     SuspendSingleProcess(p);
                 }
 
+                _uiContext.Send(_ => NativeHelper.ForceReleaseMouse(), null);
+
                 ProcessLinkedApps(app.ExePath, isSuspending: true);
 
                 UpdateAppState(app, true);
