@@ -2,6 +2,7 @@
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
+using System.Threading;
 
 namespace WinTombstone
 {
@@ -13,7 +14,9 @@ namespace WinTombstone
 
         private readonly Dictionary<string, List<OverlayForm>> _activeOverlays = new Dictionary<string, List<OverlayForm>>();
         private readonly Dictionary<int, IntPtr> _frozenJobs = new Dictionary<int, IntPtr>();
+        private readonly object _overlayLock = new object();
         private CancellationTokenSource _saveCts;
+        private SynchronizationContext _uiContext;
 
         public static readonly List<string> SystemBlacklist = new List<string>
         {
@@ -30,7 +33,7 @@ namespace WinTombstone
 
         public CoreManager()
         {
-            // 尝试提升当前进程权限 (SeDebugPrivilege)
+            _uiContext = SynchronizationContext.Current;
             NativeHelper.EnableDebugPrivilege();
             LoadSettings();
         }
@@ -114,9 +117,16 @@ namespace WinTombstone
             {
                 var processes = GetProcessesByPath(app.ExePath);
                 if (processes.Count == 0) return false;
-                foreach (var p in processes)
+                try
                 {
-                    if (IsProcessSuspended(p)) return true;
+                    foreach (var p in processes)
+                    {
+                        if (IsProcessSuspended(p)) return true;
+                    }
+                }
+                finally
+                {
+                    foreach (var p in processes) { try { p.Dispose(); } catch { } }
                 }
             }
             catch { }
@@ -141,11 +151,15 @@ namespace WinTombstone
                 UnfreezeApp(app);
                 return;
             }
-            if (_activeOverlays.ContainsKey(app.ExePath)) return;
+            lock (_overlayLock)
+            {
+                if (_activeOverlays.ContainsKey(app.ExePath)) return;
+            }
 
+            List<Process> processes = null;
             try
             {
-                var processes = GetProcessesByPath(app.ExePath);
+                processes = GetProcessesByPath(app.ExePath);
                 if (processes.Count == 0)
                 {
                     UpdateAppState(app, false);
@@ -159,10 +173,18 @@ namespace WinTombstone
                     return;
                 }
 
-                var overlays = GenerateOverlaysForProcesses(app, processes);
-                if (overlays.Count > 0)
+                List<OverlayForm> overlays = null;
+                _uiContext.Send(_ =>
                 {
-                    _activeOverlays[app.ExePath] = overlays;
+                    overlays = GenerateOverlaysForProcesses(app, processes);
+                }, null);
+
+                if (overlays != null && overlays.Count > 0)
+                {
+                    lock (_overlayLock)
+                    {
+                        _activeOverlays[app.ExePath] = overlays;
+                    }
                 }
 
                 foreach (var p in processes)
@@ -179,6 +201,11 @@ namespace WinTombstone
                 Console.WriteLine($"[Core] 冻结流程失败: {ex.Message}");
                 UnfreezeApp(app);
             }
+            finally
+            {
+                if (processes != null)
+                    foreach (var p in processes) { try { p.Dispose(); } catch { } }
+            }
         }
 
 
@@ -186,9 +213,10 @@ namespace WinTombstone
         {
             Console.WriteLine($"[Core] 尝试解冻: {app.AppName}");
 
+            List<Process> processes = null;
             try
             {
-                var processes = GetProcessesByPath(app.ExePath);
+                processes = GetProcessesByPath(app.ExePath);
                 foreach (var p in processes)
                 {
                     ResumeSingleProcess(p);
@@ -196,13 +224,22 @@ namespace WinTombstone
 
                 ProcessLinkedApps(app.ExePath, isSuspending: false);
 
-                if (_activeOverlays.TryGetValue(app.ExePath, out var overlays))
+                List<OverlayForm> overlays = null;
+                lock (_overlayLock)
                 {
-                    foreach (var overlay in overlays)
+                    _activeOverlays.TryGetValue(app.ExePath, out overlays);
+                    if (overlays != null) _activeOverlays.Remove(app.ExePath);
+                }
+
+                if (overlays != null)
+                {
+                    _uiContext.Send(_ =>
                     {
-                        RestoreOriginalWindow(overlay);
-                    }
-                    _activeOverlays.Remove(app.ExePath);
+                        foreach (var overlay in overlays)
+                        {
+                            RestoreOriginalWindow(overlay);
+                        }
+                    }, null);
                 }
 
                 app.LastActiveTime = DateTime.Now;
@@ -211,6 +248,11 @@ namespace WinTombstone
             catch (Exception ex)
             {
                 Console.WriteLine($"[Core] 解冻流程异常: {ex.Message}");
+            }
+            finally
+            {
+                if (processes != null)
+                    foreach (var p in processes) { try { p.Dispose(); } catch { } }
             }
         }
 
@@ -315,6 +357,11 @@ namespace WinTombstone
                 NativeHelper.CloseHandle(kvp.Value);
             }
             _frozenJobs.Clear();
+
+            lock (_overlayLock)
+            {
+                _activeOverlays.Clear();
+            }
         }
 
         // ... 后续代码 (GenerateOverlaysForProcesses, CreateOverlayForWindow, RestoreOriginalWindow, 
@@ -451,37 +498,33 @@ namespace WinTombstone
 
             var distinctCandidates = candidates.GroupBy(p => p.Id).Select(g => g.First()).ToList();
 
+            var matchedPids = new HashSet<int>();
             foreach (var p in distinctCandidates)
             {
                 try
                 {
                     if (!IsProcessAliveSafe(p)) continue;
-                    string currentPath = null;
-                    try
-                    {
-                        currentPath = p.MainModule?.FileName;
-                    }
-                    catch { }
-
-                    if (string.IsNullOrEmpty(currentPath))
-                    {
-                        currentPath = GetSafeProcessPath(p.Id);
-                    }
+                    string currentPath = NativeHelper.GetRealProcessPath(p.Id);
 
                     if (!string.IsNullOrEmpty(currentPath) &&
                         string.Equals(currentPath, exePath, StringComparison.OrdinalIgnoreCase))
                     {
-                        result.Add(p);
+                        matchedPids.Add(p.Id);
                     }
                 }
                 catch { }
             }
 
-            if (result.Count == 0) return result;
+            foreach (var p in distinctCandidates)
+            {
+                try { p.Dispose(); } catch { }
+            }
+
+            if (matchedPids.Count == 0) return result;
 
             var parentChildMap = NativeHelper.GetProcessParentChildrenMap();
-            var pidsToProcess = new Queue<int>(result.Select(p => p.Id));
-            var allPids = new HashSet<int>(result.Select(p => p.Id));
+            var pidsToProcess = new Queue<int>(matchedPids);
+            var allPids = new HashSet<int>(matchedPids);
 
             while (pidsToProcess.Count > 0)
             {
@@ -504,6 +547,10 @@ namespace WinTombstone
                     if (IsProcessAliveSafe(p))
                     {
                         finalResult.Add(p);
+                    }
+                    else
+                    {
+                        try { p.Dispose(); } catch { }
                     }
                 }
                 catch { }

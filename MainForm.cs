@@ -1,5 +1,6 @@
 ﻿using Microsoft.Win32;
 using System.Diagnostics;
+using System.Threading;
 
 namespace WinTombstone
 {
@@ -11,6 +12,7 @@ namespace WinTombstone
 
         private Rectangle _dragBox;
         private int _dragRowIndex = -1;
+        private int _timerBusy;
 
         public MainForm()
         {
@@ -342,41 +344,58 @@ namespace WinTombstone
             }
         }
 
-        private void timerCheck_Tick(object sender, EventArgs e)
+        private async void timerCheck_Tick(object sender, EventArgs e)
         {
             if (DateTime.Now < _ignoreTimerUntil) return;
+            if (Interlocked.CompareExchange(ref _timerBusy, 1, 0) != 0) return;
 
-            IntPtr fgWin = NativeHelper.GetForegroundWindow();
-            if (fgWin == IntPtr.Zero) return;
-
-            NativeHelper.GetWindowThreadProcessId(fgWin, out uint fgPid);
-            string fgPath = null;
-            try { fgPath = Process.GetProcessById((int)fgPid).MainModule?.FileName; }
-            catch { return; }
-
-            if (string.IsNullOrEmpty(fgPath)) return;
-
-            foreach (var app in _core.Settings.Whitelist)
+            try
             {
-                bool isForeground = string.Equals(app.ExePath, fgPath, StringComparison.OrdinalIgnoreCase);
+                IntPtr fgWin = NativeHelper.GetForegroundWindow();
+                if (fgWin == IntPtr.Zero) return;
 
-                if (isForeground)
+                NativeHelper.GetWindowThreadProcessId(fgWin, out uint fgPid);
+                string fgPath = NativeHelper.GetRealProcessPath((int)fgPid);
+                if (string.IsNullOrEmpty(fgPath)) return;
+
+                TargetApp toUnfreeze = null;
+                TargetApp toFreeze = null;
+
+                foreach (var app in _core.Settings.Whitelist)
                 {
-                    app.LastActiveTime = DateTime.Now;
-                    if (app.IsFrozen && NativeHelper.IsWindowVisible(fgWin))
-                        _core.UnfreezeApp(app);
-                }
-                else
-                {
-                    if (app.AutoFreeze && !app.IsFrozen)
+                    bool isForeground = string.Equals(app.ExePath, fgPath, StringComparison.OrdinalIgnoreCase);
+
+                    if (isForeground)
                     {
-                        if ((DateTime.Now - app.LastActiveTime).TotalSeconds > app.TimeoutSeconds)
+                        app.LastActiveTime = DateTime.Now;
+                        if (app.IsFrozen && NativeHelper.IsWindowVisible(fgWin))
+                            toUnfreeze = app;
+                    }
+                    else
+                    {
+                        if (app.AutoFreeze && !app.IsFrozen)
                         {
-                            SetFreezeCooldown(1.0);
-                            _core.FreezeApp(app);
+                            if ((DateTime.Now - app.LastActiveTime).TotalSeconds > app.TimeoutSeconds)
+                            {
+                                SetFreezeCooldown(1.0);
+                                toFreeze = app;
+                            }
                         }
                     }
                 }
+
+                if (toUnfreeze != null)
+                {
+                    await Task.Run(() => _core.UnfreezeApp(toUnfreeze));
+                }
+                else if (toFreeze != null)
+                {
+                    await Task.Run(() => _core.FreezeApp(toFreeze));
+                }
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _timerBusy, 0);
             }
         }
     }

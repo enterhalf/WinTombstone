@@ -10,6 +10,10 @@
             {
                 if (components != null) components.Dispose();
                 if (_screenshot != null) _screenshot.Dispose();
+                if (_cachedOverlay != null) _cachedOverlay.Dispose();
+                if (_statusFont != null) _statusFont.Dispose();
+                if (_iconFont != null) _iconFont.Dispose();
+                if (_overlayBrush != null) _overlayBrush.Dispose();
             }
             base.Dispose(disposing);
         }

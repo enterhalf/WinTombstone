@@ -52,12 +52,38 @@
 * 其他异常情况？
     * 关闭软件，然后将软件同目录下的settings.json删除，最后再打开软件。
 
+## 编译命令
+
+**不需要装 .NET 依赖的 Release（独立版，体积大）**
+```powershell
+dotnet publish WinTombstone.csproj -c Release -r win-x64 --self-contained true -p:Platform=x64 -o .\publish_no_dependency
+```
+
+**需要装 .NET 依赖的 Release（框架依赖，体积小）**
+```powershell
+dotnet publish WinTombstone.csproj -c Release -r win-x64 --self-contained false -p:Platform=x64 -o .\publish_with_dependency
+```
+
+**仅编译 Release（用于调试，体积小）**
+```powershell
+dotnet build WinTombstone.csproj -c Release -p:Platform=x64
+```
+
+**仅编译 Debug（用于开发调试）**
+```powershell
+dotnet build WinTombstone.csproj -c Debug -p:Platform=x64
+```
+
+产物位置：
+- `publish_*`: `.publish` 参数指定目录
+- `build`: `bin\Release\net10.0-windows\win-x64`
+
 ## 🙌 致谢
 
 本项目在开发中获得了宝贵的灵感与帮助：
 
-*   💡 **灵感**: 感谢 [Suspend-Process-GUI](https://github.com/TomIsFat/Suspend-Process-GUI) 项目提供的思路。
-*   🤖 **帮助**: 感谢 **Gemini 3 Pro** 在架构设计与代码优化上提供的强大支持。
+*  感谢 [Suspend-Process-GUI](https://github.com/TomIsFat/Suspend-Process-GUI) 项目提供的灵感。
+*  感谢 **Gemini 3 Pro** 完成项目的初创。感谢 **HFreezer** 和 **Mimo** ，实现特殊软件的冻结
 
 ---
 Copyright © 2025 WinTombstone Developers.
