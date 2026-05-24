@@ -154,8 +154,52 @@ namespace WinTombstone
             return map;
         }
 
-        // for SeDebugPrivilege
-        public const uint PROCESS_ALL_ACCESS = 0x1F0FFF;
+        public const uint PROCESS_ALL_ACCESS = 0x1FFFFF;
+
+        // ================== Job Object 冻结机制 ==================
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern IntPtr CreateJobObjectW(IntPtr lpJobAttributes, string lpName);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool AssignProcessToJobObject(IntPtr hJob, IntPtr hProcess);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool SetInformationJobObject(IntPtr hJob, int JobObjectInfoClass, IntPtr lpJobObjectInfo, uint cbJobObjectInfoLength);
+
+        public const int JobObjectFreezeInformation = 18;
+
+        [StructLayout(LayoutKind.Sequential, Size = 16)]
+        public struct JOBOBJECT_FREEZE_INFORMATION
+        {
+            public uint Flags;
+            public byte Freeze;
+            public byte Swap;
+            public ushort Spare;
+            public uint WakeFilterHigh;
+            public uint WakeFilterLow;
+        }
+
+        public static bool JobFreeze(IntPtr hJob, bool freeze)
+        {
+            var info = new JOBOBJECT_FREEZE_INFORMATION();
+            info.Flags = 1;
+            info.Freeze = (byte)(freeze ? 1 : 0);
+            info.Swap = 0;
+
+            int size = 16;
+            IntPtr pInfo = Marshal.AllocHGlobal(size);
+            try
+            {
+                Marshal.StructureToPtr(info, pInfo, false);
+                return SetInformationJobObject(hJob, JobObjectFreezeInformation, pInfo, (uint)size);
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(pInfo);
+            }
+        }
 
         // ================== 原有辅助方法 ==================
 

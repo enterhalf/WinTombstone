@@ -1,5 +1,4 @@
 ﻿using System.Diagnostics;
-using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
@@ -13,11 +12,8 @@ namespace WinTombstone
         private readonly object _settingsLock = new object();
 
         private readonly Dictionary<string, List<OverlayForm>> _activeOverlays = new Dictionary<string, List<OverlayForm>>();
+        private readonly Dictionary<int, IntPtr> _frozenJobs = new Dictionary<int, IntPtr>();
         private CancellationTokenSource _saveCts;
-
-        // 服务相关配置
-        private const string SERVICE_NAME = "WinTombstoneService";
-        private const string PIPE_NAME = "WinTombstoneSysPipe";
 
         public static readonly List<string> SystemBlacklist = new List<string>
         {
@@ -216,153 +212,90 @@ namespace WinTombstone
             }
         }
 
-        // ================= SERVICE MANAGEMENT =================
+        // ================= JOB OBJECT 冻结机制 =================
 
-        public bool IsServiceInstalled()
+        private void FreezeProcessWithJobObject(int pid)
         {
-            try
+            if (_frozenJobs.ContainsKey(pid))
             {
-                // 使用 sc query 检查服务是否存在
-                var p = new Process();
-                p.StartInfo.FileName = "sc";
-                p.StartInfo.Arguments = $"query {SERVICE_NAME}";
-                p.StartInfo.UseShellExecute = false;
-                p.StartInfo.RedirectStandardOutput = true;
-                p.StartInfo.CreateNoWindow = true;
-                p.Start();
-                string output = p.StandardOutput.ReadToEnd();
-                p.WaitForExit();
-                return p.ExitCode == 0 && !output.Contains("1060"); // 1060 = 指定的服务未安装
+                Console.WriteLine($"[Core] PID {pid} already frozen, skipping");
+                return;
             }
-            catch { return false; }
+
+            IntPtr hProcess = NativeHelper.OpenProcess(NativeHelper.PROCESS_ALL_ACCESS, false, pid);
+            if (hProcess == IntPtr.Zero)
+            {
+                Console.WriteLine($"[Core] OpenProcess failed PID {pid}, Error: {Marshal.GetLastWin32Error()}");
+                return;
+            }
+
+            IntPtr hJob = NativeHelper.CreateJobObjectW(IntPtr.Zero, null);
+            if (hJob == IntPtr.Zero)
+            {
+                int err = Marshal.GetLastWin32Error();
+                NativeHelper.CloseHandle(hProcess);
+                Console.WriteLine($"[Core] CreateJobObject failed, Error: {err}");
+                return;
+            }
+
+            if (!NativeHelper.AssignProcessToJobObject(hJob, hProcess))
+            {
+                int err = Marshal.GetLastWin32Error();
+                NativeHelper.CloseHandle(hJob);
+                NativeHelper.CloseHandle(hProcess);
+                Console.WriteLine($"[Core] AssignProcessToJobObject failed PID {pid}, Error: {err}");
+                return;
+            }
+            NativeHelper.CloseHandle(hProcess);
+
+            if (!NativeHelper.JobFreeze(hJob, true))
+            {
+                int err = Marshal.GetLastWin32Error();
+                NativeHelper.CloseHandle(hJob);
+                Console.WriteLine($"[Core] JobFreeze failed PID {pid}, Error: {err}");
+                return;
+            }
+
+            _frozenJobs[pid] = hJob;
+            Console.WriteLine($"[Core] PID {pid} frozen via Job Object");
         }
 
-        public void InstallService()
+        private void UnfreezeProcessWithJobObject(int pid)
         {
-            try
+            if (!_frozenJobs.TryGetValue(pid, out IntPtr hJob))
             {
-                string exePath = Process.GetCurrentProcess().MainModule.FileName;
-                string cmd = $"create {SERVICE_NAME} binPath= \"\\\"{exePath}\\\" --service\" start= auto DisplayName= \"WinTombstone Helper\"";
-                RunScCommand(cmd);
-                RunScCommand($"start {SERVICE_NAME}");
+                return;
             }
-            catch (Exception ex)
-            {
-                throw new Exception($"Install failed: {ex.Message}");
-            }
+
+            NativeHelper.JobFreeze(hJob, false);
+            NativeHelper.CloseHandle(hJob);
+            _frozenJobs.Remove(pid);
+            Console.WriteLine($"[Core] PID {pid} unfrozen");
         }
 
-        public void UninstallService()
-        {
-            try
-            {
-                RunScCommand($"stop {SERVICE_NAME}");
-                RunScCommand($"delete {SERVICE_NAME}");
-            }
-            catch (Exception ex)
-            {
-                throw new Exception($"Uninstall failed: {ex.Message}");
-            }
-        }
-
-        private void RunScCommand(string arguments)
-        {
-            var p = new Process();
-            p.StartInfo.FileName = "sc";
-            p.StartInfo.Arguments = arguments;
-            p.StartInfo.UseShellExecute = true; // 需要提权
-            p.StartInfo.Verb = "runas";
-            p.StartInfo.WindowStyle = ProcessWindowStyle.Hidden;
-            p.Start();
-            p.WaitForExit();
-        }
-
-        // ================= IPC / SUSPEND LOGIC =================
-
-        /// <summary>
-        /// 挂起单个进程：优先使用 NT API，失败则请求 System Service
-        /// </summary>
         private void SuspendSingleProcess(Process p)
         {
             try
             {
                 if (p.HasExited) return;
-
-                // 方案 A: 标准 NT API (用户模式)
-                try
-                {
-                    NativeHelper.NtSuspendProcess(p.Handle);
-                    return;
-                }
-                catch { /* 权限不足，尝试服务 */ }
-
-                // 方案 B: System Service IPC
-                if (SendToService(0, p.Id))
-                {
-                    Console.WriteLine($"[Core] 通过服务冻结 PID: {p.Id}");
-                }
-                else
-                {
-                    Console.WriteLine($"[Core] 冻结失败 (服务未连接或未安装): PID {p.Id}");
-                }
+                FreezeProcessWithJobObject(p.Id);
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[Core] 冻结 PID {p.Id} 异常: {ex.Message}");
+                Console.WriteLine($"[Core] freeze PID {p.Id} exception: {ex.Message}");
             }
         }
 
-        /// <summary>
-        /// 恢复单个进程：优先使用 NT API，失败则请求 System Service
-        /// </summary>
         private void ResumeSingleProcess(Process p)
         {
             try
             {
                 if (p.HasExited) return;
-
-                // 方案 A: 标准 NT API
-                try
-                {
-                    NativeHelper.NtResumeProcess(p.Handle);
-                    return;
-                }
-                catch { }
-
-                // 方案 B: System Service IPC
-                if (SendToService(1, p.Id))
-                {
-                    Console.WriteLine($"[Core] 通过服务解冻 PID: {p.Id}");
-                }
+                UnfreezeProcessWithJobObject(p.Id);
             }
-            catch { }
-        }
-
-        private bool SendToService(byte command, int pid)
-        {
-            try
+            catch (Exception ex)
             {
-                // 连接到 SYSTEM 权限的 Worker 进程 (WinTombstone.exe)
-                using (var pipeClient = new NamedPipeClientStream(".", PIPE_NAME, PipeDirection.Out))
-                {
-                    // 将超时时间增加到 300ms，以防 Worker 进程刚刚重启正在初始化
-                    pipeClient.Connect(300);
-
-                    byte[] pidBytes = new byte[4];
-                    pidBytes[0] = (byte)(pid & 0xFF);
-                    pidBytes[1] = (byte)((pid >> 8) & 0xFF);
-                    pidBytes[2] = (byte)((pid >> 16) & 0xFF);
-                    pidBytes[3] = (byte)((pid >> 24) & 0xFF);
-
-                    pipeClient.WriteByte(command); // 0 suspend, 1 resume
-                    pipeClient.Write(pidBytes, 0, 4);
-                    return true;
-                }
-            }
-            catch
-            {
-                // 连接失败通常意味着服务未启动，或者服务未能成功启动 Worker 子进程
-                return false;
+                Console.WriteLine($"[Core] unfreeze PID {p.Id} exception: {ex.Message}");
             }
         }
 
@@ -373,6 +306,13 @@ namespace WinTombstone
             {
                 UnfreezeApp(app);
             }
+
+            foreach (var kvp in _frozenJobs.ToList())
+            {
+                NativeHelper.JobFreeze(kvp.Value, false);
+                NativeHelper.CloseHandle(kvp.Value);
+            }
+            _frozenJobs.Clear();
         }
 
         // ... 后续代码 (GenerateOverlaysForProcesses, CreateOverlayForWindow, RestoreOriginalWindow, 

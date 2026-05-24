@@ -14,10 +14,6 @@
         {
             this.tabControl1 = new System.Windows.Forms.TabControl();
             this.tabGeneral = new System.Windows.Forms.TabPage();
-            this.grpService = new System.Windows.Forms.GroupBox(); // New
-            this.lblServiceStatus = new System.Windows.Forms.Label(); // New
-            this.btnUninstallSvc = new System.Windows.Forms.Button(); // New
-            this.btnInstallSvc = new System.Windows.Forms.Button(); // New
             this.txtHotkey = new System.Windows.Forms.TextBox();
             this.lblHotkey = new System.Windows.Forms.Label();
             this.cmbLanguage = new System.Windows.Forms.ComboBox();
@@ -39,7 +35,6 @@
             this.btnSave = new System.Windows.Forms.Button();
             this.tabControl1.SuspendLayout();
             this.tabGeneral.SuspendLayout();
-            this.grpService.SuspendLayout(); // New
             this.tabBlacklist.SuspendLayout();
             this.tabLinked.SuspendLayout();
             this.SuspendLayout();
@@ -58,7 +53,6 @@
             // 
             // tabGeneral
             // 
-            this.tabGeneral.Controls.Add(this.grpService); // New
             this.tabGeneral.Controls.Add(this.txtHotkey);
             this.tabGeneral.Controls.Add(this.lblHotkey);
             this.tabGeneral.Controls.Add(this.cmbLanguage);
@@ -70,47 +64,6 @@
             this.tabGeneral.TabIndex = 0;
             this.tabGeneral.Text = "常规";
             this.tabGeneral.UseVisualStyleBackColor = true;
-            // 
-            // grpService (New GroupBox)
-            // 
-            this.grpService.Controls.Add(this.lblServiceStatus);
-            this.grpService.Controls.Add(this.btnUninstallSvc);
-            this.grpService.Controls.Add(this.btnInstallSvc);
-            this.grpService.Location = new System.Drawing.Point(20, 140);
-            this.grpService.Name = "grpService";
-            this.grpService.Size = new System.Drawing.Size(330, 100);
-            this.grpService.TabIndex = 4;
-            this.grpService.TabStop = false;
-            this.grpService.Text = "后台服务";
-            // 
-            // lblServiceStatus (New Label)
-            // 
-            this.lblServiceStatus.AutoSize = true;
-            this.lblServiceStatus.Location = new System.Drawing.Point(15, 30);
-            this.lblServiceStatus.Name = "lblServiceStatus";
-            this.lblServiceStatus.Size = new System.Drawing.Size(40, 17);
-            this.lblServiceStatus.TabIndex = 0;
-            this.lblServiceStatus.Text = "Status";
-            // 
-            // btnUninstallSvc (New Button)
-            // 
-            this.btnUninstallSvc.Location = new System.Drawing.Point(120, 60);
-            this.btnUninstallSvc.Name = "btnUninstallSvc";
-            this.btnUninstallSvc.Size = new System.Drawing.Size(90, 25);
-            this.btnUninstallSvc.TabIndex = 2;
-            this.btnUninstallSvc.Text = "卸载服务";
-            this.btnUninstallSvc.UseVisualStyleBackColor = true;
-            this.btnUninstallSvc.Click += new System.EventHandler(this.btnUninstallSvc_Click);
-            // 
-            // btnInstallSvc (New Button)
-            // 
-            this.btnInstallSvc.Location = new System.Drawing.Point(15, 60);
-            this.btnInstallSvc.Name = "btnInstallSvc";
-            this.btnInstallSvc.Size = new System.Drawing.Size(90, 25);
-            this.btnInstallSvc.TabIndex = 1;
-            this.btnInstallSvc.Text = "安装服务";
-            this.btnInstallSvc.UseVisualStyleBackColor = true;
-            this.btnInstallSvc.Click += new System.EventHandler(this.btnInstallSvc_Click);
             // 
             // txtHotkey
             // 
@@ -311,8 +264,6 @@
             this.tabControl1.ResumeLayout(false);
             this.tabGeneral.ResumeLayout(false);
             this.tabGeneral.PerformLayout();
-            this.grpService.ResumeLayout(false);
-            this.grpService.PerformLayout();
             this.tabBlacklist.ResumeLayout(false);
             this.tabBlacklist.PerformLayout();
             this.tabLinked.ResumeLayout(false);
@@ -334,12 +285,6 @@
         private System.Windows.Forms.TextBox txtBlacklistInput;
         private System.Windows.Forms.Label lblInputTip;
         private System.Windows.Forms.Button btnSave;
-
-        // Service Controls
-        private System.Windows.Forms.GroupBox grpService;
-        private System.Windows.Forms.Label lblServiceStatus;
-        private System.Windows.Forms.Button btnInstallSvc;
-        private System.Windows.Forms.Button btnUninstallSvc;
 
         // Linked Apps Controls
         private System.Windows.Forms.Label lblMainAppInput;

@@ -28,28 +28,8 @@ namespace WinTombstone
             UpdateHotkeyDisplay();
             RefreshBlacklist();
             RefreshLinkedApps();
-            CheckServiceStatus(); // Check on open
 
             ApplyLocalization();
-        }
-
-        private void CheckServiceStatus()
-        {
-            bool installed = _core.IsServiceInstalled();
-            if (installed)
-            {
-                lblServiceStatus.Text = Localization.Get("LblServiceStatus") + Localization.Get("StatusInstalled");
-                lblServiceStatus.ForeColor = System.Drawing.Color.Green;
-                btnInstallSvc.Enabled = false;
-                btnUninstallSvc.Enabled = true;
-            }
-            else
-            {
-                lblServiceStatus.Text = Localization.Get("LblServiceStatus") + Localization.Get("StatusNotInstalled");
-                lblServiceStatus.ForeColor = System.Drawing.Color.Red;
-                btnInstallSvc.Enabled = true;
-                btnUninstallSvc.Enabled = false;
-            }
         }
 
         private void ApplyLocalization()
@@ -63,20 +43,6 @@ namespace WinTombstone
             lblLanguage.Text = Localization.Get("LblLang");
             lblHotkey.Text = Localization.Get("LblHotkey");
             btnSave.Text = Localization.Get("BtnSave");
-
-            lblInputTip.Text = Localization.Get("LblBlacklistInput");
-            btnAddBlacklist.Text = Localization.Get("BtnAdd");
-            btnRemoveBlacklist.Text = Localization.Get("BtnRemove");
-
-            lblMainAppInput.Text = Localization.Get("LblMainAppInput");
-            lblLinkedAppsInput.Text = Localization.Get("LblLinkedAppsInput");
-            btnAddLinked.Text = Localization.Get("BtnAdd");
-            btnRemoveLinked.Text = Localization.Get("BtnRemove");
-
-            // Service localization
-            grpService.Text = Localization.Get("GrpService");
-            btnInstallSvc.Text = Localization.Get("BtnInstallSvc");
-            btnUninstallSvc.Text = Localization.Get("BtnUninstallSvc");
         }
 
         // ... (UpdateHotkeyDisplay, txtHotkey_KeyDown, RefreshBlacklist 等函数保持不变) ...
@@ -211,36 +177,6 @@ namespace WinTombstone
             {
                 _core.Settings.LinkedApps.Remove(mainKey);
                 RefreshLinkedApps();
-            }
-        }
-
-        // ================= SERVICE HANDLERS =================
-
-        private void btnInstallSvc_Click(object sender, EventArgs e)
-        {
-            try
-            {
-                _core.InstallService();
-                MessageBox.Show(Localization.Get("MsgSvcInstalled"), "Success", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                CheckServiceStatus();
-            }
-            catch (Exception ex)
-            {
-                MessageBox.Show("Error: " + ex.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            }
-        }
-
-        private void btnUninstallSvc_Click(object sender, EventArgs e)
-        {
-            try
-            {
-                _core.UninstallService();
-                MessageBox.Show(Localization.Get("MsgSvcUninstalled"), "Success", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                CheckServiceStatus();
-            }
-            catch (Exception ex)
-            {
-                MessageBox.Show("Error: " + ex.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
 
