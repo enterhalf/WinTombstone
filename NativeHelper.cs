@@ -15,8 +15,6 @@ namespace WinTombstone
         public static extern bool QueryFullProcessImageName(IntPtr hProcess, int dwFlags, StringBuilder lpExeName, ref int lpdwSize);
 
         public const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
-        // 新增：用于强行操作的最高权限掩码
-        public const uint PROCESS_ALL_ACCESS = 0x1F0FFF;
 
         public static string GetRealProcessPath(int processId)
         {
@@ -53,54 +51,6 @@ namespace WinTombstone
 
         [DllImport("ntdll.dll", PreserveSig = false)]
         public static extern void NtResumeProcess(IntPtr processHandle);
-
-        // ================== 提权相关 (新增) ==================
-        [DllImport("advapi32.dll", SetLastError = true)]
-        private static extern bool OpenProcessToken(IntPtr ProcessHandle, uint DesiredAccess, out IntPtr TokenHandle);
-
-        [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Auto)]
-        private static extern bool LookupPrivilegeValue(string lpSystemName, string lpName, out long lpLuid);
-
-        [DllImport("advapi32.dll", SetLastError = true)]
-        private static extern bool AdjustTokenPrivileges(IntPtr TokenHandle, bool DisableAllPrivileges, ref TOKEN_PRIVILEGES NewState, uint BufferLength, IntPtr PreviousState, IntPtr ReturnLength);
-
-        [StructLayout(LayoutKind.Sequential, Pack = 1)]
-        private struct TOKEN_PRIVILEGES
-        {
-            public int PrivilegeCount;
-            public long Luid;
-            public int Attributes;
-        }
-
-        private const int SE_PRIVILEGE_ENABLED = 0x00000002;
-        private const uint TOKEN_ADJUST_PRIVILEGES = 0x0020;
-        private const uint TOKEN_QUERY = 0x0008;
-        /// <summary>
-        /// 启用当前进程的 SeDebugPrivilege，允许访问系统级或其他用户的高权限进程
-        /// </summary>
-        public static void EnableDebugPrivilege()
-        {
-            IntPtr hToken = IntPtr.Zero;
-            try
-            {
-                if (!OpenProcessToken(Process.GetCurrentProcess().Handle, TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, out hToken))
-                    return;
-
-                TOKEN_PRIVILEGES tp = new TOKEN_PRIVILEGES();
-                tp.PrivilegeCount = 1;
-                tp.Attributes = SE_PRIVILEGE_ENABLED;
-
-                if (!LookupPrivilegeValue(null, "SeDebugPrivilege", out tp.Luid))
-                    return;
-
-                AdjustTokenPrivileges(hToken, false, ref tp, 0, IntPtr.Zero, IntPtr.Zero);
-            }
-            catch { }
-            finally
-            {
-                if (hToken != IntPtr.Zero) CloseHandle(hToken);
-            }
-        }
 
         // ================== 窗口操作 ==================
         [DllImport("user32.dll")]
@@ -205,6 +155,53 @@ namespace WinTombstone
             return map;
         }
 
+        public const uint PROCESS_ALL_ACCESS = 0x1FFFFF;
+
+        // ================== Job Object 冻结机制 ==================
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern IntPtr CreateJobObjectW(IntPtr lpJobAttributes, string lpName);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool AssignProcessToJobObject(IntPtr hJob, IntPtr hProcess);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool SetInformationJobObject(IntPtr hJob, int JobObjectInfoClass, IntPtr lpJobObjectInfo, uint cbJobObjectInfoLength);
+
+        public const int JobObjectFreezeInformation = 18;
+
+        [StructLayout(LayoutKind.Sequential, Size = 16)]
+        public struct JOBOBJECT_FREEZE_INFORMATION
+        {
+            public uint Flags;
+            public byte Freeze;
+            public byte Swap;
+            public ushort Spare;
+            public uint WakeFilterHigh;
+            public uint WakeFilterLow;
+        }
+
+        public static bool JobFreeze(IntPtr hJob, bool freeze)
+        {
+            var info = new JOBOBJECT_FREEZE_INFORMATION();
+            info.Flags = 1;
+            info.Freeze = (byte)(freeze ? 1 : 0);
+            info.Swap = 0;
+
+            int size = 16;
+            IntPtr pInfo = Marshal.AllocHGlobal(size);
+            try
+            {
+                Marshal.StructureToPtr(info, pInfo, false);
+                return SetInformationJobObject(hJob, JobObjectFreezeInformation, pInfo, (uint)size);
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(pInfo);
+            }
+        }
+
         // ================== 原有辅助方法 ==================
 
         [DllImport("user32.dll")]
@@ -297,6 +294,58 @@ namespace WinTombstone
                 return true;
             }, IntPtr.Zero);
             return handles;
+        }
+
+        // ================== SeDebugPrivilege 提权 ==================
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern bool OpenProcessToken(IntPtr ProcessHandle, uint DesiredAccess, out IntPtr TokenHandle);
+
+        [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Auto)]
+        private static extern bool LookupPrivilegeValue(string lpSystemName, string lpName, out long lpLuid);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern bool AdjustTokenPrivileges(IntPtr TokenHandle, bool DisableAllPrivileges, ref TOKEN_PRIVILEGES NewState, uint BufferLength, IntPtr PreviousState, IntPtr ReturnLength);
+
+        [StructLayout(LayoutKind.Sequential, Pack = 1)]
+        private struct TOKEN_PRIVILEGES
+        {
+            public int PrivilegeCount;
+            public long Luid;
+            public int Attributes;
+        }
+
+        private const int SE_PRIVILEGE_ENABLED = 0x00000002;
+        private const uint TOKEN_ADJUST_PRIVILEGES = 0x0020;
+        private const uint TOKEN_QUERY = 0x0008;
+
+        public static bool EnableDebugPrivilege()
+        {
+            IntPtr hToken = IntPtr.Zero;
+            try
+            {
+                if (!OpenProcessToken(System.Diagnostics.Process.GetCurrentProcess().Handle, TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, out hToken))
+                    return false;
+
+                TOKEN_PRIVILEGES tp = new TOKEN_PRIVILEGES();
+                tp.PrivilegeCount = 1;
+                tp.Attributes = SE_PRIVILEGE_ENABLED;
+
+                if (!LookupPrivilegeValue(null, "SeDebugPrivilege", out tp.Luid))
+                    return false;
+
+                if (!AdjustTokenPrivileges(hToken, false, ref tp, 0, IntPtr.Zero, IntPtr.Zero))
+                    return false;
+
+                return Marshal.GetLastWin32Error() == 0;
+            }
+            catch
+            {
+                return false;
+            }
+            finally
+            {
+                if (hToken != IntPtr.Zero) CloseHandle(hToken);
+            }
         }
     }
 }

@@ -48,7 +48,7 @@
             this.tabControl1.Location = new System.Drawing.Point(0, 0);
             this.tabControl1.Name = "tabControl1";
             this.tabControl1.SelectedIndex = 0;
-            this.tabControl1.Size = new System.Drawing.Size(384, 280);
+            this.tabControl1.Size = new System.Drawing.Size(384, 300); // Height increased
             this.tabControl1.TabIndex = 0;
             // 
             // tabGeneral
@@ -60,7 +60,7 @@
             this.tabGeneral.Location = new System.Drawing.Point(4, 26);
             this.tabGeneral.Name = "tabGeneral";
             this.tabGeneral.Padding = new System.Windows.Forms.Padding(3);
-            this.tabGeneral.Size = new System.Drawing.Size(376, 250);
+            this.tabGeneral.Size = new System.Drawing.Size(376, 270);
             this.tabGeneral.TabIndex = 0;
             this.tabGeneral.Text = "常规";
             this.tabGeneral.UseVisualStyleBackColor = true;
@@ -110,7 +110,7 @@
             this.tabBlacklist.Location = new System.Drawing.Point(4, 26);
             this.tabBlacklist.Name = "tabBlacklist";
             this.tabBlacklist.Padding = new System.Windows.Forms.Padding(3);
-            this.tabBlacklist.Size = new System.Drawing.Size(376, 250);
+            this.tabBlacklist.Size = new System.Drawing.Size(376, 270);
             this.tabBlacklist.TabIndex = 1;
             this.tabBlacklist.Text = "黑名单";
             this.tabBlacklist.UseVisualStyleBackColor = true;
@@ -172,7 +172,7 @@
             this.tabLinked.Location = new System.Drawing.Point(4, 26);
             this.tabLinked.Name = "tabLinked";
             this.tabLinked.Padding = new System.Windows.Forms.Padding(3);
-            this.tabLinked.Size = new System.Drawing.Size(376, 250);
+            this.tabLinked.Size = new System.Drawing.Size(376, 270);
             this.tabLinked.TabIndex = 2;
             this.tabLinked.Text = "关联程序";
             this.tabLinked.UseVisualStyleBackColor = true;
@@ -235,12 +235,12 @@
             this.lstLinkedApps.ItemHeight = 17;
             this.lstLinkedApps.Location = new System.Drawing.Point(10, 120);
             this.lstLinkedApps.Name = "lstLinkedApps";
-            this.lstLinkedApps.Size = new System.Drawing.Size(270, 106);
+            this.lstLinkedApps.Size = new System.Drawing.Size(270, 123);
             this.lstLinkedApps.TabIndex = 0;
             // 
             // btnSave
             // 
-            this.btnSave.Location = new System.Drawing.Point(140, 300);
+            this.btnSave.Location = new System.Drawing.Point(140, 335); // Adjusted Y
             this.btnSave.Name = "btnSave";
             this.btnSave.Size = new System.Drawing.Size(100, 30);
             this.btnSave.TabIndex = 1;
@@ -252,7 +252,7 @@
             // 
             this.AutoScaleDimensions = new System.Drawing.SizeF(7F, 17F);
             this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Font;
-            this.ClientSize = new System.Drawing.Size(384, 341);
+            this.ClientSize = new System.Drawing.Size(384, 380); // Adjusted height
             this.Controls.Add(this.btnSave);
             this.Controls.Add(this.tabControl1);
             this.FormBorderStyle = System.Windows.Forms.FormBorderStyle.FixedDialog;

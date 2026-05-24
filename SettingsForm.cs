@@ -18,19 +18,14 @@ namespace WinTombstone
             InitializeComponent();
             _core = core;
 
-            // 初始化数据
             _tempModifier = _core.Settings.HotkeyModifier;
             _tempKey = _core.Settings.HotkeyKey;
 
-            // 语言
             cmbLanguage.Items.Add("CN");
             cmbLanguage.Items.Add("EN");
             cmbLanguage.SelectedItem = Localization.CurrentLanguage;
 
-            // 快捷键显示
             UpdateHotkeyDisplay();
-
-            // 刷新列表
             RefreshBlacklist();
             RefreshLinkedApps();
 
@@ -41,27 +36,17 @@ namespace WinTombstone
         {
             this.Text = Localization.Get("SetTitle");
 
-            // Tabs
             tabGeneral.Text = Localization.Get("TabGeneral");
             tabBlacklist.Text = Localization.Get("TabBlacklist");
             tabLinked.Text = Localization.Get("TabLinked");
 
-            // General
             lblLanguage.Text = Localization.Get("LblLang");
             lblHotkey.Text = Localization.Get("LblHotkey");
             btnSave.Text = Localization.Get("BtnSave");
-
-            // Blacklist
-            lblInputTip.Text = Localization.Get("LblBlacklistInput");
-            btnAddBlacklist.Text = Localization.Get("BtnAdd");
-            btnRemoveBlacklist.Text = Localization.Get("BtnRemove");
-
-            // Linked Apps
-            lblMainAppInput.Text = Localization.Get("LblMainAppInput");
-            lblLinkedAppsInput.Text = Localization.Get("LblLinkedAppsInput");
-            btnAddLinked.Text = Localization.Get("BtnAdd");
-            btnRemoveLinked.Text = Localization.Get("BtnRemove");
         }
+
+        // ... (UpdateHotkeyDisplay, txtHotkey_KeyDown, RefreshBlacklist 等函数保持不变) ...
+        // 为了方便复制，以下包含了完整的未修改部分和修改部分
 
         private void UpdateHotkeyDisplay()
         {
@@ -90,8 +75,6 @@ namespace WinTombstone
             _tempKey = (int)e.KeyCode;
             UpdateHotkeyDisplay();
         }
-
-        // ================= BLACKLIST LOGIC =================
 
         private void RefreshBlacklist()
         {
@@ -138,8 +121,6 @@ namespace WinTombstone
             RefreshBlacklist();
         }
 
-        // ================= LINKED APPS LOGIC =================
-
         private void RefreshLinkedApps()
         {
             lstLinkedApps.Items.Clear();
@@ -171,11 +152,10 @@ namespace WinTombstone
                 if (result == DialogResult.No) return;
             }
 
-            // Parse linked apps
             var list = linkedAppsRaw.Split(new[] { ',', '，', ';' }, StringSplitOptions.RemoveEmptyEntries)
                                     .Select(x => x.Trim().ToLower())
                                     .Where(x => !string.IsNullOrEmpty(x))
-                                    .Select(x => x.EndsWith(".exe") ? x : x + ".exe") // Ensure .exe
+                                    .Select(x => x.EndsWith(".exe") ? x : x + ".exe")
                                     .ToList();
 
             if (list.Count > 0)
@@ -190,8 +170,6 @@ namespace WinTombstone
         private void btnRemoveLinked_Click(object sender, EventArgs e)
         {
             if (lstLinkedApps.SelectedItem == null) return;
-
-            // Format is "front.exe => back1.exe, back2.exe"
             string selected = lstLinkedApps.SelectedItem.ToString();
             string mainKey = selected.Split(new[] { " => " }, StringSplitOptions.None)[0].Trim();
 
@@ -202,11 +180,8 @@ namespace WinTombstone
             }
         }
 
-        // ================= SAVE & EXIT =================
-
         private void btnSave_Click(object sender, EventArgs e)
         {
-            // 保存语言
             string newLang = cmbLanguage.SelectedItem.ToString();
             if (Localization.CurrentLanguage != newLang)
             {
@@ -214,11 +189,8 @@ namespace WinTombstone
                 LanguageChanged = true;
             }
 
-            // 保存快捷键
             _core.Settings.HotkeyModifier = _tempModifier;
             _core.Settings.HotkeyKey = _tempKey;
-
-            // 保存所有设置
             _core.SaveSettings();
 
             DialogResult = DialogResult.OK;
