@@ -25,6 +25,12 @@ namespace WinTombstone
             cmbLanguage.Items.Add("EN");
             cmbLanguage.SelectedItem = Localization.CurrentLanguage;
 
+            cmbDefaultFreezeType.Items.Add(Localization.Get("FreezeTypeFreeze"));
+            cmbDefaultFreezeType.Items.Add(Localization.Get("FreezeTypeThrottle"));
+            cmbDefaultFreezeType.SelectedIndex = (int)_core.Settings.DefaultFreezeType;
+
+            numThrottleCpu.Value = _core.Settings.ThrottleCpuPercent;
+
             UpdateHotkeyDisplay();
             RefreshBlacklist();
             RefreshLinkedApps();
@@ -43,10 +49,17 @@ namespace WinTombstone
             lblLanguage.Text = Localization.Get("LblLang");
             lblHotkey.Text = Localization.Get("LblHotkey");
             btnSave.Text = Localization.Get("BtnSave");
-        }
 
-        // ... (UpdateHotkeyDisplay, txtHotkey_KeyDown, RefreshBlacklist 等函数保持不变) ...
-        // 为了方便复制，以下包含了完整的未修改部分和修改部分
+            lblDefaultFreezeType.Text = Localization.Get("LblDefaultFreezeType");
+            lblThrottleCpu.Text = Localization.Get("LblThrottleCpu");
+
+            // 更新冻结方式下拉框的显示文本（语言可能已切换）
+            int prevIdx = cmbDefaultFreezeType.SelectedIndex;
+            cmbDefaultFreezeType.Items.Clear();
+            cmbDefaultFreezeType.Items.Add(Localization.Get("FreezeTypeFreeze"));
+            cmbDefaultFreezeType.Items.Add(Localization.Get("FreezeTypeThrottle"));
+            cmbDefaultFreezeType.SelectedIndex = prevIdx >= 0 ? prevIdx : 0;
+        }
 
         private void UpdateHotkeyDisplay()
         {
@@ -191,6 +204,8 @@ namespace WinTombstone
 
             _core.Settings.HotkeyModifier = _tempModifier;
             _core.Settings.HotkeyKey = _tempKey;
+            _core.Settings.DefaultFreezeType = (FreezeType)cmbDefaultFreezeType.SelectedIndex;
+            _core.Settings.ThrottleCpuPercent = (int)numThrottleCpu.Value;
             _core.SaveSettings();
 
             DialogResult = DialogResult.OK;

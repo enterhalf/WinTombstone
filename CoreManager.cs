@@ -14,6 +14,7 @@ namespace WinTombstone
 
         private readonly Dictionary<string, List<OverlayForm>> _activeOverlays = new Dictionary<string, List<OverlayForm>>();
         private readonly Dictionary<int, IntPtr> _frozenJobs = new Dictionary<int, IntPtr>();
+        private readonly Dictionary<int, IntPtr> _throttledJobs = new Dictionary<int, IntPtr>();
         private readonly object _overlayLock = new object();
         private CancellationTokenSource _saveCts;
         private SynchronizationContext _uiContext;
@@ -38,7 +39,6 @@ namespace WinTombstone
             LoadSettings();
         }
 
-        // ... LoadSettings 和 SaveSettings 方法保持不变，无需修改 ...
         public void LoadSettings()
         {
             lock (_settingsLock)
@@ -62,12 +62,13 @@ namespace WinTombstone
 
                 if (Settings.Blacklist == null) Settings.Blacklist = new List<string>();
                 if (Settings.LinkedApps == null) Settings.LinkedApps = new Dictionary<string, List<string>>();
+                if (Settings.ThrottleCpuPercent < 1 || Settings.ThrottleCpuPercent > 100) Settings.ThrottleCpuPercent = 1;
 
                 if (Settings.Whitelist != null)
                 {
                     foreach (var app in Settings.Whitelist)
                     {
-                        app.IsFrozen = CheckIfAppIsActuallySuspended(app);
+                        app.IsFrozen = CheckIfAppIsActuallyFrozenOrThrottled(app);
                     }
                 }
             }
@@ -109,9 +110,8 @@ namespace WinTombstone
                 catch { }
             });
         }
-        // ... (End of unmodified section) ...
 
-        private bool CheckIfAppIsActuallySuspended(TargetApp app)
+        private bool CheckIfAppIsActuallyFrozenOrThrottled(TargetApp app)
         {
             try
             {
@@ -121,6 +121,7 @@ namespace WinTombstone
                 {
                     foreach (var p in processes)
                     {
+                        if (_throttledJobs.ContainsKey(p.Id)) return true;
                         if (IsProcessSuspended(p)) return true;
                     }
                 }
@@ -144,6 +145,12 @@ namespace WinTombstone
 
         public void FreezeApp(TargetApp app)
         {
+            if (app.FreezeType == FreezeType.Throttle)
+            {
+                ThrottleApp(app);
+                return;
+            }
+
             Console.WriteLine($"[Core] 尝试冻结: {app.AppName}");
 
             if (IsBlacklisted(app.ExePath) || IsBlacklisted(app.AppName + ".exe"))
@@ -216,6 +223,16 @@ namespace WinTombstone
         {
             Console.WriteLine($"[Core] 尝试解冻: {app.AppName}");
 
+            if (_throttledJobs.Any(kvp =>
+            {
+                try { return GetProcessesByPath(app.ExePath).Any(p => p.Id == kvp.Key); }
+                catch { return false; }
+            }))
+            {
+                UnthrottleApp(app);
+                return;
+            }
+
             List<Process> processes = null;
             try
             {
@@ -257,6 +274,166 @@ namespace WinTombstone
                 if (processes != null)
                     foreach (var p in processes) { try { p.Dispose(); } catch { } }
             }
+        }
+
+        // ================= CPU 限流模式 =================
+
+        private void ThrottleApp(TargetApp app)
+        {
+            Console.WriteLine($"[Core] 尝试CPU限流: {app.AppName}, CPU={Settings.ThrottleCpuPercent}%");
+
+            if (IsBlacklisted(app.ExePath) || IsBlacklisted(app.AppName + ".exe"))
+            {
+                UnthrottleApp(app);
+                return;
+            }
+
+            List<Process> processes = null;
+            try
+            {
+                processes = GetProcessesByPath(app.ExePath);
+                if (processes.Count == 0)
+                {
+                    app.LastActiveTime = DateTime.Now;
+                    UpdateAppState(app, false);
+                    return;
+                }
+
+                foreach (var p in processes)
+                {
+                    ThrottleSingleProcess(p, Settings.ThrottleCpuPercent);
+                }
+
+                ProcessLinkedApps(app.ExePath, isThrottling: true, cpuPercent: Settings.ThrottleCpuPercent);
+
+                UpdateAppState(app, true);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[Core] CPU限流失败: {ex.Message}");
+                UnthrottleApp(app);
+            }
+            finally
+            {
+                if (processes != null)
+                    foreach (var p in processes) { try { p.Dispose(); } catch { } }
+            }
+        }
+
+        private void UnthrottleApp(TargetApp app)
+        {
+            Console.WriteLine($"[Core] 解除CPU限流: {app.AppName}");
+
+            List<Process> processes = null;
+            try
+            {
+                processes = GetProcessesByPath(app.ExePath);
+                foreach (var p in processes)
+                {
+                    UnthrottleSingleProcess(p);
+                }
+
+                ProcessLinkedApps(app.ExePath, isThrottling: false);
+
+                app.LastActiveTime = DateTime.Now;
+                UpdateAppState(app, false);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[Core] 解除CPU限流异常: {ex.Message}");
+            }
+            finally
+            {
+                if (processes != null)
+                    foreach (var p in processes) { try { p.Dispose(); } catch { } }
+            }
+        }
+
+        private void ThrottleSingleProcess(Process p, int cpuPercent)
+        {
+            try
+            {
+                if (p.HasExited) return;
+                ThrottleProcessWithJobObject(p.Id, cpuPercent);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[Core] throttle PID {p.Id} exception: {ex.Message}");
+            }
+        }
+
+        private void UnthrottleSingleProcess(Process p)
+        {
+            try
+            {
+                if (p.HasExited) return;
+                UnthrottleProcessWithJobObject(p.Id);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[Core] unthrottle PID {p.Id} exception: {ex.Message}");
+            }
+        }
+
+        private void ThrottleProcessWithJobObject(int pid, int cpuPercent)
+        {
+            if (_throttledJobs.ContainsKey(pid))
+            {
+                Console.WriteLine($"[Core] PID {pid} already throttled, skipping");
+                return;
+            }
+
+            IntPtr hProcess = NativeHelper.OpenProcess(NativeHelper.PROCESS_ALL_ACCESS, false, pid);
+            if (hProcess == IntPtr.Zero)
+            {
+                Console.WriteLine($"[Core] OpenProcess failed PID {pid}, Error: {Marshal.GetLastWin32Error()}");
+                return;
+            }
+
+            IntPtr hJob = NativeHelper.CreateJobObjectW(IntPtr.Zero, null);
+            if (hJob == IntPtr.Zero)
+            {
+                int err = Marshal.GetLastWin32Error();
+                NativeHelper.CloseHandle(hProcess);
+                Console.WriteLine($"[Core] CreateJobObject failed, Error: {err}");
+                return;
+            }
+
+            if (!NativeHelper.AssignProcessToJobObject(hJob, hProcess))
+            {
+                int err = Marshal.GetLastWin32Error();
+                NativeHelper.CloseHandle(hJob);
+                NativeHelper.CloseHandle(hProcess);
+                Console.WriteLine($"[Core] AssignProcessToJobObject failed PID {pid}, Error: {err}");
+                return;
+            }
+            NativeHelper.CloseHandle(hProcess);
+
+            if (!NativeHelper.JobThrottle(hJob, cpuPercent))
+            {
+                int err = Marshal.GetLastWin32Error();
+                NativeHelper.CloseHandle(hJob);
+                Console.WriteLine($"[Core] JobThrottle failed PID {pid}, Error: {err}");
+                return;
+            }
+
+            _throttledJobs[pid] = hJob;
+            Console.WriteLine($"[Core] PID {pid} throttled to {cpuPercent}% CPU");
+        }
+
+        private void UnthrottleProcessWithJobObject(int pid)
+        {
+            if (!_throttledJobs.TryGetValue(pid, out IntPtr hJob))
+            {
+                return;
+            }
+
+            // 先把 CPU 限制改回 100%，解除限速
+            // 直接 CloseHandle 不会把进程从 Job 中移除，限速会永远持续
+            NativeHelper.JobThrottle(hJob, 100);
+            NativeHelper.CloseHandle(hJob);
+            _throttledJobs.Remove(pid);
+            Console.WriteLine($"[Core] PID {pid} unthrottled (rate set to 100%)");
         }
 
         // ================= JOB OBJECT 冻结机制 =================
@@ -361,15 +538,18 @@ namespace WinTombstone
             }
             _frozenJobs.Clear();
 
+            foreach (var kvp in _throttledJobs.ToList())
+            {
+                NativeHelper.JobThrottle(kvp.Value, 100);
+                NativeHelper.CloseHandle(kvp.Value);
+            }
+            _throttledJobs.Clear();
+
             lock (_overlayLock)
             {
                 _activeOverlays.Clear();
             }
         }
-
-        // ... 后续代码 (GenerateOverlaysForProcesses, CreateOverlayForWindow, RestoreOriginalWindow, 
-        // IsProcessAliveSafe, GetProcessesByPath 等) 保持原样，直接复制粘贴原来的即可 ...
-        // 为了确保完整性，以下是需要保留的关键辅助函数（请确保您没有删除它们）
 
         private List<OverlayForm> GenerateOverlaysForProcesses(TargetApp app, List<Process> processes)
         {
@@ -481,8 +661,6 @@ namespace WinTombstone
 
         private void UpdateAppState(TargetApp app, bool isFrozen)
         {
-            // 必须在 UI 线程上设置 IsFrozen，因为 BindingList 会监听 INotifyPropertyChanged
-            // 并在同线程触发 ListChanged 事件。如果从后台线程触发，DataGridView 会跨线程崩溃。
             if (_uiContext != null && SynchronizationContext.Current != _uiContext)
             {
                 _uiContext.Send(_ => app.IsFrozen = isFrozen, null);
@@ -628,7 +806,7 @@ namespace WinTombstone
             return false;
         }
 
-        private void ProcessLinkedApps(string mainExePath, bool isSuspending)
+        private void ProcessLinkedApps(string mainExePath, bool isSuspending = false, bool isThrottling = false, int cpuPercent = 1)
         {
             if (Settings.LinkedApps == null) return;
             string mainExeName = Path.GetFileName(mainExePath).ToLower();
@@ -645,6 +823,7 @@ namespace WinTombstone
                     foreach (var p in processes)
                     {
                         if (isSuspending) SuspendSingleProcess(p);
+                        else if (isThrottling) ThrottleSingleProcess(p, cpuPercent);
                         else ResumeSingleProcess(p);
                     }
                 }

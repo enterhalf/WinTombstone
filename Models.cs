@@ -4,6 +4,12 @@ using System.Text.Json.Serialization;
 
 namespace WinTombstone
 {
+    public enum FreezeType
+    {
+        Freeze,
+        Throttle
+    }
+
     public class AppSettings
     {
         [JsonIgnore]
@@ -23,21 +29,20 @@ namespace WinTombstone
             }
         }
 
-        // 快捷键设置
-        public int HotkeyModifier { get; set; } = 2; // 2 = Ctrl, 1 = Alt, 4 = Shift
-        public int HotkeyKey { get; set; } = 192; // ~ 键 (Oemtilde)
+        public int HotkeyModifier { get; set; } = 2;
+        public int HotkeyKey { get; set; } = 192;
 
         public bool FreezeChildProcesses { get; set; } = true;
 
-        // 语言设置 (CN 或 EN)
         public string Language { get; set; } = "CN";
 
-        // 黑名单 (只存程序名，不含路径，忽略大小写)
         public List<string> Blacklist { get; set; } = new List<string>();
 
-        // 新增：关联程序设置
-        // Key: 主程序名 (如 front.exe), Value: 关联程序列表 (如 back1.exe, back2.exe)
         public Dictionary<string, List<string>> LinkedApps { get; set; } = new Dictionary<string, List<string>>();
+
+        public FreezeType DefaultFreezeType { get; set; } = FreezeType.Freeze;
+
+        public int ThrottleCpuPercent { get; set; } = 1;
     }
 
     public class TargetApp : INotifyPropertyChanged
@@ -45,6 +50,7 @@ namespace WinTombstone
         private bool _isFrozen;
         private bool _autoFreeze;
         private int _timeoutSeconds = 30;
+        private FreezeType _freezeType = FreezeType.Freeze;
 
         public string ExePath { get; set; }
         public string AppName { get; set; }
@@ -56,6 +62,9 @@ namespace WinTombstone
             set => SetField(ref _isFrozen, value);
         }
 
+        [JsonIgnore]
+        public bool IsAutoFrozen { get; set; }
+
         public bool AutoFreeze
         {
             get => _autoFreeze;
@@ -66,6 +75,12 @@ namespace WinTombstone
         {
             get => _timeoutSeconds;
             set => SetField(ref _timeoutSeconds, value);
+        }
+
+        public FreezeType FreezeType
+        {
+            get => _freezeType;
+            set => SetField(ref _freezeType, value);
         }
 
         [JsonIgnore]

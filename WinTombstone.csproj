@@ -11,6 +11,12 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Remove="test_throttle\**" />
+    <EmbeddedResource Remove="test_throttle\**" />
+    <None Remove="test_throttle\**" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="System.Management" Version="10.0.0" />
   </ItemGroup>
 

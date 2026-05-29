@@ -202,6 +202,49 @@ namespace WinTombstone
             }
         }
 
+        // ================== Job Object CPU 限流机制 ==================
+        public const int JobObjectCpuRateControlInformation = 15;
+        public const uint JOB_OBJECT_CPU_RATE_CONTROL_ENABLE = 0x1;
+        public const uint JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP = 0x4;
+
+        [StructLayout(LayoutKind.Explicit)]
+        public struct JOBOBJECT_CPU_RATE_CONTROL_INFORMATION
+        {
+            [FieldOffset(0)] public uint ControlFlags;
+            [FieldOffset(4)] public AnonymousUnion Anonymous;
+
+            [StructLayout(LayoutKind.Explicit)]
+            public struct AnonymousUnion
+            {
+                [FieldOffset(0)] public uint CpuRate;
+                [FieldOffset(0)] public uint Weight;
+            }
+        }
+
+        public static bool JobThrottle(IntPtr hJob, int cpuPercent)
+        {
+            var info = new JOBOBJECT_CPU_RATE_CONTROL_INFORMATION
+            {
+                ControlFlags = JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
+                Anonymous = new JOBOBJECT_CPU_RATE_CONTROL_INFORMATION.AnonymousUnion
+                {
+                    CpuRate = (uint)cpuPercent * 100
+                }
+            };
+
+            int size = Marshal.SizeOf(typeof(JOBOBJECT_CPU_RATE_CONTROL_INFORMATION));
+            IntPtr pInfo = Marshal.AllocHGlobal(size);
+            try
+            {
+                Marshal.StructureToPtr(info, pInfo, false);
+                return SetInformationJobObject(hJob, JobObjectCpuRateControlInformation, pInfo, (uint)size);
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(pInfo);
+            }
+        }
+
         // ================== 鼠标捕获释放 ==================
         [DllImport("user32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]

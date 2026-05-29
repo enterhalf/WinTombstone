@@ -23,7 +23,7 @@ namespace WinTombstone
 
             InitGrid();
             InitEvents();
-            ApplyLanguage(); // 应用语言
+            ApplyLanguage();
 
             RegisterGlobalHotkey();
         }
@@ -128,11 +128,19 @@ namespace WinTombstone
             dgvList.AllowUserToAddRows = false;
             dgvList.AllowDrop = true;
 
-            // 列定义使用Name查找，Text在ApplyLanguage中设置
             dgvList.Columns.Add(new DataGridViewTextBoxColumn { Name = "colName", DataPropertyName = "AppName", ReadOnly = true });
             dgvList.Columns.Add(new DataGridViewCheckBoxColumn { Name = "colFrozen", DataPropertyName = "IsFrozen" });
             dgvList.Columns.Add(new DataGridViewCheckBoxColumn { Name = "colAuto", DataPropertyName = "AutoFreeze" });
             dgvList.Columns.Add(new DataGridViewTextBoxColumn { Name = "colTimeout", DataPropertyName = "TimeoutSeconds" });
+
+            var colType = new DataGridViewComboBoxColumn
+            {
+                Name = "colType",
+                DataPropertyName = "FreezeType",
+                DataSource = Enum.GetValues(typeof(FreezeType)),
+                FlatStyle = FlatStyle.Flat
+            };
+            dgvList.Columns.Add(colType);
 
             var btnDel = new DataGridViewButtonColumn
             {
@@ -153,18 +161,19 @@ namespace WinTombstone
             dgvList.Columns["colFrozen"].HeaderText = Localization.Get("ColFrozen");
             dgvList.Columns["colAuto"].HeaderText = Localization.Get("ColAuto");
             dgvList.Columns["colTimeout"].HeaderText = Localization.Get("ColTimeout");
+            dgvList.Columns["colType"].HeaderText = Localization.Get("ColType");
             dgvList.Columns["colAction"].HeaderText = Localization.Get("ColAction");
             (dgvList.Columns["colAction"] as DataGridViewButtonColumn).Text = Localization.Get("ActionDelete");
 
             btnUnfreezeAll.Text = Localization.Get("UnfreezeAll");
             btnHelp.Text = Localization.Get("Help");
-            btnSettings.Text = Localization.Get("Settings"); // 新增：设置按钮文本
+            btnSettings.Text = Localization.Get("Settings");
 
             settingsMenuItemMain.Text = Localization.Get("Settings");
             settingsMenuItemTray.Text = Localization.Get("Settings");
             exitMenuItem.Text = Localization.Get("Exit");
 
-            RefreshGrid(); // 刷新表格以更新按钮文本等
+            RefreshGrid();
         }
 
         private void RegisterGlobalHotkey()
@@ -186,19 +195,20 @@ namespace WinTombstone
             {
                 if (e.RowIndex < 0) return;
 
-                // 获取当前变更的列名
                 string colName = dgvList.Columns[e.ColumnIndex].Name;
 
-                // 只有在修改“自动冻结(colAuto)”或“超时时间(colTimeout)”时才保存
-                if (colName == "colAuto" || colName == "colTimeout")
+                if (colName == "colAuto" || colName == "colTimeout" || colName == "colType")
                 {
                     _core.SaveSettings();
                 }
             };
             dgvList.CurrentCellDirtyStateChanged += (s, e) =>
             {
-                if (dgvList.IsCurrentCellDirty && dgvList.CurrentCell is DataGridViewCheckBoxCell)
-                    dgvList.CommitEdit(DataGridViewDataErrorContexts.Commit);
+                if (dgvList.IsCurrentCellDirty)
+                {
+                    if (dgvList.CurrentCell is DataGridViewCheckBoxCell || dgvList.CurrentCell is DataGridViewComboBoxCell)
+                        dgvList.CommitEdit(DataGridViewDataErrorContexts.Commit);
+                }
             };
 
             dgvList.MouseMove += DgvList_MouseMove;
@@ -211,28 +221,24 @@ namespace WinTombstone
                 {
                     e.Cancel = true;
                     Hide();
-                    // 隐藏时可以顺便触发一次保存，以防万一
                     _core.SaveSettings();
                 }
                 else
                 {
-                    // 系统关机或任务管理器结束任务时的保存尝试
                     _core.SaveSettings(forceImmediate: true);
                 }
             };
 
             exitMenuItem.Click += (s, e) => {
                 _core.RestoreAll();
-                _core.SaveSettings(forceImmediate: true); // 强制立即保存
+                _core.SaveSettings(forceImmediate: true);
                 Application.Exit();
             };
 
-            // 绑定设置菜单和按钮
             settingsMenuItemMain.Click += OpenSettings;
             settingsMenuItemTray.Click += OpenSettings;
-            btnSettings.Click += OpenSettings; // 新增：绑定主界面设置按钮
+            btnSettings.Click += OpenSettings;
 
-            // 绑定说明按钮
             btnHelp.Click += (s, e) => MessageBox.Show(Localization.Get("HelpContent"), Localization.Get("HelpTitle"), MessageBoxButtons.OK, MessageBoxIcon.Information);
 
             notifyIcon1.MouseClick += (s, e) => {
@@ -254,9 +260,7 @@ namespace WinTombstone
             {
                 if (settingsForm.ShowDialog() == DialogResult.OK)
                 {
-                    // 重新注册热键
                     RegisterGlobalHotkey();
-                    // 如果语言改变，刷新UI
                     if (settingsForm.LanguageChanged)
                     {
                         ApplyLanguage();
@@ -317,8 +321,15 @@ namespace WinTombstone
             {
                 dgvList.CommitEdit(DataGridViewDataErrorContexts.Commit);
                 SetFreezeCooldown(2);
-                if (app.IsFrozen) _core.FreezeApp(app);
-                else _core.UnfreezeApp(app);
+                if (app.IsFrozen)
+                {
+                    app.IsAutoFrozen = false;
+                    _core.FreezeApp(app);
+                }
+                else
+                {
+                    _core.UnfreezeApp(app);
+                }
             }
         }
 
@@ -346,17 +357,14 @@ namespace WinTombstone
 
             NativeHelper.GetWindowThreadProcessId(hWnd, out uint pid);
 
-            // 修复：使用 NativeHelper 获取路径，避免因权限问题导致 MainModule 抛出异常
             string path = NativeHelper.GetRealProcessPath((int)pid);
 
             if (string.IsNullOrEmpty(path))
             {
-                // 如果实在获取不到路径，可以在这里记录日志或者播放错误提示音
                 System.Diagnostics.Debug.WriteLine($"[Error] 无法获取进程路径, PID: {pid}");
                 return;
             }
 
-            // 检查黑名单
             if (_core.IsBlacklisted(path))
             {
                 Console.WriteLine($"[Core] 跳过黑名单应用: {path}");
@@ -374,17 +382,21 @@ namespace WinTombstone
                     AppName = Path.GetFileNameWithoutExtension(path),
                     ExePath = path,
                     LastActiveTime = DateTime.Now,
-                    TimeoutSeconds = 30
+                    TimeoutSeconds = 30,
+                    FreezeType = _core.Settings.DefaultFreezeType
                 };
                 _core.Settings.Whitelist.Add(targetApp);
                 _core.SaveSettings();
                 RefreshGrid();
 
+                targetApp.IsAutoFrozen = false;
                 _core.FreezeApp(targetApp);
-                notifyIcon1.ShowBalloonTip(1000, Localization.Get("MsgAddSuccess"), $"{targetApp.AppName} " + Localization.Get("MsgFrozen"), ToolTipIcon.Info);
+                string mode = targetApp.FreezeType == FreezeType.Throttle ? Localization.Get("MsgThrottled") : Localization.Get("MsgFrozen");
+                notifyIcon1.ShowBalloonTip(1000, Localization.Get("MsgAddSuccess"), $"{targetApp.AppName} " + mode, ToolTipIcon.Info);
             }
             else if (!targetApp.IsFrozen)
             {
+                targetApp.IsAutoFrozen = false;
                 _core.FreezeApp(targetApp);
             }
         }
@@ -416,7 +428,8 @@ namespace WinTombstone
                     if (isForeground)
                     {
                         app.LastActiveTime = DateTime.Now;
-                        if (app.IsFrozen && NativeHelper.IsWindowVisible(fgWin))
+                        // 只有自动冻结的才在回到前台时自动解冻，手动冻结的不管
+                        if (app.IsFrozen && app.IsAutoFrozen)
                             toUnfreeze = app;
                     }
                     else
@@ -434,10 +447,12 @@ namespace WinTombstone
 
                 if (toUnfreeze != null)
                 {
+                    toUnfreeze.IsAutoFrozen = false;
                     await Task.Run(() => _core.UnfreezeApp(toUnfreeze));
                 }
                 else if (toFreeze != null)
                 {
+                    toFreeze.IsAutoFrozen = true;
                     await Task.Run(() => _core.FreezeApp(toFreeze));
                 }
             }
