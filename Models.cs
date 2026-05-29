@@ -53,16 +53,7 @@ namespace WinTombstone
         public bool IsFrozen
         {
             get => _isFrozen;
-            set
-            {
-                if (_isFrozen != value)
-                {
-                    _isFrozen = value;
-                    // 不触发 PropertyChanged — IsFrozen 可能从后台线程设置（通过 Task.Run），
-                    // 而 BindingList 的 ListChanged 事件会直接在该线程触发，
-                    // 导致 DataGridView 跨线程访问。改由 AppStateChanged → BeginInvoke(RefreshGrid) 处理。
-                }
-            }
+            set => SetField(ref _isFrozen, value);
         }
 
         public bool AutoFreeze

@@ -481,7 +481,16 @@ namespace WinTombstone
 
         private void UpdateAppState(TargetApp app, bool isFrozen)
         {
-            app.IsFrozen = isFrozen;
+            // 必须在 UI 线程上设置 IsFrozen，因为 BindingList 会监听 INotifyPropertyChanged
+            // 并在同线程触发 ListChanged 事件。如果从后台线程触发，DataGridView 会跨线程崩溃。
+            if (_uiContext != null && SynchronizationContext.Current != _uiContext)
+            {
+                _uiContext.Send(_ => app.IsFrozen = isFrozen, null);
+            }
+            else
+            {
+                app.IsFrozen = isFrozen;
+            }
             AppStateChanged?.Invoke(app);
         }
 
