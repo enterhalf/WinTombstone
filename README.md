@@ -56,12 +56,12 @@
 
 **不需要装 .NET 依赖的 Release（独立版，体积大）**
 ```powershell
-dotnet publish WinTombstone.csproj -c Release -r win-x64 --self-contained true -p:Platform=x64 -o .\publish_no_dependency
+dotnet publish WinTombstone.csproj -c Release -r win-x64 --self-contained true -p:Platform=x64 -o .\publish_full
 ```
 
 **需要装 .NET 依赖的 Release（框架依赖，体积小）**
 ```powershell
-dotnet publish WinTombstone.csproj -c Release -r win-x64 --self-contained false -p:Platform=x64 -o .\publish_with_dependency
+dotnet publish WinTombstone.csproj -c Release -r win-x64 --self-contained false -p:Platform=x64 -o .\publish_standard
 ```
 
 **仅编译 Release（用于调试，体积小）**
