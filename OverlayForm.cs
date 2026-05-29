@@ -26,7 +26,6 @@ namespace WinTombstone
 
         private Bitmap _cachedOverlay;
         private readonly Font _statusFont = new Font("Segoe UI", 12, FontStyle.Bold);
-        private readonly Font _iconFont = new Font("Segoe UI Emoji", 24, FontStyle.Regular);
         private readonly SolidBrush _overlayBrush = new SolidBrush(Color.FromArgb(128, 200, 220, 255));
         private bool _cacheDirty = true;
 
@@ -94,13 +93,14 @@ namespace WinTombstone
                 g.DrawString(statusText, _statusFont, Brushes.Black, textX + 1, textY + 1);
                 g.DrawString(statusText, _statusFont, Brushes.White, textX, textY);
 
-                using (var brush = new SolidBrush(snowColor))
+                using (var pen = new Pen(snowColor, 2.5f))
                 {
-                    string icon = "❄";
-                    var iconSize = g.MeasureString(icon, _iconFont);
-                    float iconX = _settingRect.Right - iconSize.Width;
-                    float iconY = _settingRect.Top + (_settingRect.Height - iconSize.Height) / 2;
-                    g.DrawString(icon, _iconFont, brush, iconX, iconY);
+                    pen.StartCap = LineCap.Round;
+                    pen.EndCap = LineCap.Round;
+                    float snowSize = 18f;
+                    float iconX = _settingRect.Right - snowSize * 2;
+                    float iconY = _settingRect.Top + (_settingRect.Height - snowSize * 2) / 2;
+                    DrawSnowflake(g, pen, iconX + snowSize, iconY + snowSize, snowSize);
                 }
 
                 ControlPaint.DrawBorder(g, new Rectangle(0, 0, Width, Height), Color.LightBlue, ButtonBorderStyle.Solid);
@@ -192,6 +192,41 @@ namespace WinTombstone
 
             base.OnClick(e);
             _unfreezeCallback?.Invoke(_targetApp);
+        }
+
+        private static void DrawSnowflake(Graphics g, Pen pen, float cx, float cy, float radius)
+        {
+            const int arms = 6;
+            float branchAngle = (float)(Math.PI / 4);
+            float branchStart = 0.45f;
+            float branchEnd = 0.75f;
+            float branchLen = radius * 0.38f;
+
+            for (int i = 0; i < arms; i++)
+            {
+                float angle = (float)(i * Math.PI * 2 / arms - Math.PI / 2);
+                float dx = (float)Math.Cos(angle);
+                float dy = (float)Math.Sin(angle);
+
+                float ex = cx + dx * radius;
+                float ey = cy + dy * radius;
+                g.DrawLine(pen, cx, cy, ex, ey);
+
+                for (int s = -1; s <= 1; s += 2)
+                {
+                    float bAngle = angle + branchAngle * s;
+                    float bdx = (float)Math.Cos(bAngle);
+                    float bdy = (float)Math.Sin(bAngle);
+
+                    float bx1 = cx + dx * radius * branchStart;
+                    float by1 = cy + dy * radius * branchStart;
+                    g.DrawLine(pen, bx1, by1, bx1 + bdx * branchLen, by1 + bdy * branchLen);
+
+                    float bx2 = cx + dx * radius * branchEnd;
+                    float by2 = cy + dy * radius * branchEnd;
+                    g.DrawLine(pen, bx2, by2, bx2 + bdx * branchLen * 0.7f, by2 + bdy * branchLen * 0.7f);
+                }
+            }
         }
     }
 }

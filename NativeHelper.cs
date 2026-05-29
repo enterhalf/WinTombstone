@@ -266,6 +266,12 @@ namespace WinTombstone
         // ================== 原有辅助方法 ==================
 
         [DllImport("user32.dll")]
+        public static extern int GetSystemMetrics(int nIndex);
+
+        public const int SM_CXICON = 11;
+        public const int SM_CYICON = 12;
+
+        [DllImport("user32.dll")]
         public static extern IntPtr GetForegroundWindow();
 
         [DllImport("user32.dll", SetLastError = true)]
