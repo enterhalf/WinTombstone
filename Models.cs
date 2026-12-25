@@ -29,6 +29,8 @@ public sealed class AppSettings
     public int HotkeyModifier { get; set; } = 2;
     public int HotkeyKey { get; set; } = (int)Keys.Oemtilde;
     public bool FreezeChildProcesses { get; set; } = true;
+    public bool BlurScreenshots { get; set; }
+    public bool EnableAnimations { get; set; } = true;
     public string Language { get; set; } = "CN";
     public List<string> Blacklist { get; set; } = [];
     public Dictionary<string, List<string>> LinkedApps { get; set; } = new(StringComparer.OrdinalIgnoreCase);
@@ -47,6 +49,8 @@ public sealed class AppSettings
         HotkeyModifier = source.HotkeyModifier is > 0 and <= 7 ? source.HotkeyModifier : 2;
         HotkeyKey = source.HotkeyKey is > 0 and < 256 ? source.HotkeyKey : (int)Keys.Oemtilde;
         FreezeChildProcesses = source.FreezeChildProcesses;
+        BlurScreenshots = source.BlurScreenshots;
+        EnableAnimations = source.EnableAnimations;
         Blacklist = CleanNames(source.Blacklist);
         var linked = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
         foreach (var (name, apps) in source.LinkedApps ?? [])

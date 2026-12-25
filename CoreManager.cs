@@ -94,14 +94,14 @@ internal sealed class CoreManager : IDisposable
             }
             if (automatic && !CanAutoFreeze(app, targets)) return false;
             var fresh = _registry.Reserve(app, targets);
-            previews = await Task.Run(() => WindowPreview.PrepareAsync(fresh, token), token);
+            previews = await Task.Run(() => WindowPreview.PrepareAsync(fresh, preferences.BlurScreenshots, token), token);
             token.ThrowIfCancellationRequested();
             if (automatic && !CanAutoFreeze(app, targets)) return false;
             int previousForeground = _foreground();
             foreach (var preview in previews)
             {
                 var key = preview.Key;
-                var cover = new WindowCover(preview, app, () => ResumeFromWindow(key), SaveSettings);
+                var cover = new WindowCover(preview, app, Settings, () => ResumeFromWindow(key), SaveSettings);
                 _registry.Attach(key, cover);
             }
             // 异步隐藏必须在挂起进程前处理完。无响应则回滚，而不是把 UI 一并卡住。

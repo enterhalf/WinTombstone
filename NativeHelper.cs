@@ -48,6 +48,25 @@ namespace WinTombstone
         internal static extern bool DestroyIcon(IntPtr icon);
 
         // ================== 窗口操作 ==================
+        private const uint SPI_GETCLIENTAREAANIMATION = 0x1042;
+        private const uint DWMWA_TRANSITIONS_FORCEDISABLED = 3;
+
+        [DllImport("user32.dll")]
+        private static extern bool SystemParametersInfoW(uint action, uint param, out int value, uint flags);
+
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmSetWindowAttribute(nint hwnd, uint attribute, in int value, uint size);
+
+        internal static bool ClientAnimationsEnabled() =>
+            SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, out int enabled, 0) && enabled != 0;
+
+        internal static void SetWindowAnimations(nint hwnd, bool enabled)
+        {
+            // 仅设置自己的窗口，不修改目标窗口或系统选项。DWM 不支持时不影响冻结和恢复。
+            int disabled = enabled ? 0 : 1;
+            _ = DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, in disabled, sizeof(int));
+        }
+
         [DllImport("user32.dll")]
         public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
 

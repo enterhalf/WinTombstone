@@ -7,6 +7,12 @@ partial class SettingsForm
     private readonly TabPage tabGeneral = new();
     private readonly TabPage tabBlacklist = new();
     private readonly TabPage tabLinked = new();
+    private readonly TabPage tabAppearance = new();
+    private readonly Label _previewLabel = FieldLabel();
+    private readonly RadioButton _clear = new() { AutoSize = true, Margin = new Padding(0, 8, 0, 0) };
+    private readonly RadioButton _blurred = new() { AutoSize = true, Margin = new Padding(0, 8, 0, 0) };
+    private readonly CheckBox _animations = new() { AutoSize = true, Margin = new Padding(0, 20, 0, 0) };
+    private readonly Label _clearHint = Hint(), _blurredHint = Hint(), _motionHint = Hint();
     private readonly Label lblLanguage = FieldLabel(), lblHotkey = FieldLabel(), lblInputTip = FieldLabel();
     private readonly Label lblMainAppInput = FieldLabel(), lblLinkedAppsInput = FieldLabel();
     private readonly ComboBox cmbLanguage = new() { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill };
@@ -18,6 +24,7 @@ partial class SettingsForm
     private readonly Button btnAddLinked = ActionButton(), btnRemoveLinked = ActionButton();
 
     private static Label FieldLabel() => new() { AutoSize = true, ForeColor = FormStyle.Muted, Margin = new Padding(0, 10, 0, 5) };
+    private static Label Hint() => new() { AutoSize = true, ForeColor = FormStyle.Muted, Margin = new Padding(20, 3, 0, 6) };
     private static TextBox Input() => new() { Dock = DockStyle.Fill, Margin = new Padding(0, 3, 0, 8) };
     private static ListBox List() => new() { Dock = DockStyle.Fill, IntegralHeight = false, HorizontalScrollbar = true, BorderStyle = BorderStyle.FixedSingle, Margin = new Padding(0, 5, 0, 0) };
     private static Button ActionButton() => new() { MinimumSize = new Size(92, 30), Size = new Size(92, 30), Margin = new Padding(9, 0, 0, 6) };
@@ -55,13 +62,19 @@ partial class SettingsForm
         MaximizeBox = MinimizeBox = false;
         StartPosition = FormStartPosition.CenterParent;
         Padding = new Padding(14, 14, 14, 0);
-        tabControl1.TabPages.AddRange([tabGeneral, tabBlacklist, tabLinked]);
+        tabControl1.TabPages.AddRange([tabGeneral, tabBlacklist, tabLinked, tabAppearance]);
         var general = Page(tabGeneral);
         AddField(general, 0, lblLanguage, cmbLanguage);
         AddField(general, 2, lblHotkey, txtHotkey);
         general.Controls.Add(_children, 0, 4);
         txtHotkey.ReadOnly = true;
         txtHotkey.KeyDown += txtHotkey_KeyDown;
+
+        var appearance = new TableLayoutPanel { Dock = DockStyle.Fill, AutoScroll = true,
+            Padding = new Padding(18, 8, 18, 18), BackColor = Color.White, ColumnCount = 1 };
+        appearance.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        appearance.Controls.AddRange([_previewLabel, _clear, _clearHint, _blurred, _blurredHint, _animations, _motionHint]);
+        tabAppearance.Controls.Add(appearance);
 
         var blacklist = Page(tabBlacklist);
         AddField(blacklist, 0, lblInputTip, txtBlacklistInput, btnAddBlacklist);

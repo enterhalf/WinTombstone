@@ -37,6 +37,7 @@ internal static class Checks
                 TestRegistry();
                 TestCatalog();
                 TestSettings();
+                TestPreview();
                 TestObservation();
                 if (args.Contains("--render")) Render();
                 if (args.Contains("--native")) { Trace.Listeners.Add(new TextWriterTraceListener(Console.Error)); await NativeCycle(); }
@@ -147,14 +148,23 @@ internal static class Checks
         {
             var s = store.Settings;
             Check(s.Whitelist.Count == 1 && s.Whitelist[0].TimeoutSeconds == 30 && s.Language == "CN", "legacy preferences normalized");
+            Check(!s.BlurScreenshots && s.EnableAnimations, "old settings default to a sharp preview and system motion");
             var draft = s.CopyPreferences(); draft.Blacklist.Add("ignored.exe");
-            Check(s.Blacklist.Count == 0, "cancelled draft isolated");
+            draft.BlurScreenshots = true;
+            draft.EnableAnimations = false;
+            Check(s.Blacklist.Count == 0 && !s.BlurScreenshots && s.EnableAnimations, "cancelled draft isolated");
+            s.ApplyPreferences(draft);
+            Check(!FormStyle.AllowMotion(s) && s.BlurScreenshots, "motion off does not disable the static blur");
             for (int i = 1; i <= 15; i++) { s.Whitelist[0].TimeoutSeconds = i; _ = store.QueueWrite(); }
             s.Whitelist[0].TimeoutSeconds = 91;
             store.Schedule(); store.Flush();
         }
         using (var loaded = new SettingsStore(path))
+        {
             Check(loaded.Settings.Whitelist[0].TimeoutSeconds == 91 && !File.ReadAllText(path).Contains("IsFrozen"), "exit flush wins queued writes");
+            var draft = loaded.Settings.CopyPreferences();
+            Check(draft.BlurScreenshots && !draft.EnableAnimations, "appearance settings survive saving and reopening");
+        }
         using (var blocked = new SettingsStore(path))
         {
             blocked.Settings.Whitelist[0].TimeoutSeconds = 333;
@@ -183,6 +193,29 @@ internal static class Checks
         Check(invalid.LoadWarning != null && File.ReadAllText(invalid.LoadWarning) == "{", "bad configuration backed up");
     }
 
+    private static void TestPreview()
+    {
+        using var source = new Bitmap(128, 64, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
+        using (var g = Graphics.FromImage(source))
+        {
+            g.Clear(Color.Black);
+            g.FillRectangle(Brushes.White, 64, 0, 64, 64);
+        }
+        using var blurred = PreviewImage.CreateBlurred(source);
+        Check(blurred.Size == new Size(32, 16), "blurred preview retains one sixteenth of the pixels");
+        Check(blurred.GetPixel(15, 8).R is > 0 and < 128 && blurred.GetPixel(16, 8).R is > 127 and < 255,
+            "blur smooths a high-contrast edge on the reduced bitmap");
+        using var rendered = new Bitmap(source.Width, source.Height);
+        using (var g = Graphics.FromImage(rendered)) PreviewImage.Draw(g, source, new(Point.Empty, source.Size));
+        Check(rendered.GetPixel(63, 32).R == 0 && rendered.GetPixel(64, 32).R == 255, "clear preview keeps a pixel-sharp edge");
+        using (var g = Graphics.FromImage(rendered)) PreviewImage.Draw(g, blurred, new(Point.Empty, source.Size));
+        Check(rendered.GetPixel(0, 0).A == 255 && rendered.GetPixel(127, 63).R == 255 && rendered.GetPixel(63, 32).R > 0,
+            "blurred preview fills the original bounds without transparent seams");
+        using var narrow = new Bitmap(1, 9);
+        using var small = PreviewImage.CreateBlurred(narrow);
+        Check(small.Size == new Size(1, 3), "narrow and odd dimensions round up");
+    }
+
     private static void Render()
     {
         static void Save(Form form, string name)
@@ -209,7 +242,7 @@ internal static class Checks
         core.Settings.Whitelist.Add(new() { AppName = "Text Editor", TimeoutSeconds = 120 });
         core.Settings.Whitelist.Add(new() { AppName = "Browser", State = FreezeState.RecoveryRequired });
         Save(form, "main");
-        using var settings = new SettingsForm(core.Settings, _ => true);
+        using var settings = new SettingsForm(core.Settings, draft => { core.Settings.ApplyPreferences(draft); return true; });
         Save(settings, "settings");
         var tabs = settings.Controls.OfType<TabControl>().Single();
         tabs.SelectedIndex = 2;
@@ -217,6 +250,34 @@ internal static class Checks
         Check(tabs.SelectedTab!.Controls[0].Controls.OfType<Button>().All(b => b.Height >= 25), "linked settings actions fit at current DPI");
         tabs.SelectedIndex = 1;
         Save(settings, "blocked");
+        tabs.SelectedIndex = 3;
+        Save(settings, "appearance");
+        var options = tabs.SelectedTab!.Controls[0].Controls;
+        var quality = options.OfType<RadioButton>().ToArray();
+        var motion = options.OfType<CheckBox>().Single();
+        Check(quality[0].Checked && !quality[1].Checked && motion.Checked, "appearance tab shows the current preferences");
+        quality[1].PerformClick();
+        motion.Checked = false;
+        Check(!quality[0].Checked && quality[1].Checked && !core.Settings.BlurScreenshots && core.Settings.EnableAnimations,
+            "preview choices are exclusive and editing does not change live settings");
+        settings.Controls.OfType<FlowLayoutPanel>().Single().Controls.OfType<Button>().Single(b => b.Text == Localization.Get("BtnSave")).PerformClick();
+        Check(core.Settings.BlurScreenshots && !core.Settings.EnableAnimations, "Save applies both controls");
+        Localization.CurrentLanguage = "EN";
+        using var english = new SettingsForm(core.Settings, _ => true);
+        english.Controls.OfType<TabControl>().Single().SelectedIndex = 3;
+        Save(english, "appearance-en");
+        Localization.CurrentLanguage = "CN";
+        using var original = new Bitmap(Path.Combine(Temp, "main.png"));
+        foreach (bool blur in new[] { false, true })
+        {
+            using var overlay = new OverlayForm(App(A), blur ? PreviewImage.CreateBlurred(original) : new Bitmap(original), () => { }, () => { });
+            overlay.ClientSize = original.Size;
+            Save(overlay, blur ? "blurred" : "clear");
+        }
+        using var full = new Bitmap(3840, 2160, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
+        using var reduced = PreviewImage.CreateBlurred(full);
+        Check(reduced.Size == new Size(960, 540) && Image.GetPixelFormatSize(reduced.PixelFormat) == 32,
+            "4K preview reduces to a 960 x 540 bitmap at 32 bits per pixel");
     }
 
     // 唯一的可执行路径，绝不按名称操作用户的其他应用。
@@ -271,7 +332,13 @@ internal static class Checks
             foreground = Environment.ProcessId;
             for (int i = 0; i < 3; i++)
             {
+                core.Settings.BlurScreenshots = i == 1;
+                core.Settings.EnableAnimations = i == 0;
                 Check(await core.FreezeAsync(app, expected: target.Key) && !NativeHelper.IsWindowVisible(hwnd), "native freeze and hide");
+                var overlay = Application.OpenForms.OfType<OverlayForm>().Single();
+                var size = overlay.ClientSize;
+                var expectedSize = i == 1 ? new Size((size.Width + 3) / 4, (size.Height + 3) / 4) : size;
+                Check(overlay.PreviewSize == expectedSize, $"live overlay retains expected bitmap dimensions: {expectedSize}");
                 foreground = child.Id;
                 time += 3000;
                 await core.TickAsync();
@@ -303,6 +370,7 @@ internal static class Checks
             // 多轮实体冻结，确保不会为同一进程不断嵌套 Job 或遗留墓碑窗口。
             for (int cycle = 0; cycle < 40; cycle++)
             {
+                core.Settings.BlurScreenshots = cycle % 2 == 0;
                 if (!await core.FreezeAsync(app, expected: target.Key) || !core.RestoreAll())
                     throw new InvalidOperationException($"Repeated freeze {cycle}: {string.Join("; ", messages)}");
                 for (int wait = 0; wait < 50 && !NativeHelper.IsWindowVisible(hwnd); wait++) await Task.Delay(10);

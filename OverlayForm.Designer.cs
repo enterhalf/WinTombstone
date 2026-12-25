@@ -13,7 +13,6 @@ namespace WinTombstone
                 if (_screenshot != null) _screenshot.Dispose();
                 _appIcon?.Dispose();
                 if (_statusFont != null) _statusFont.Dispose();
-                if (_overlayBrush != null) _overlayBrush.Dispose();
             }
             base.Dispose(disposing);
         }

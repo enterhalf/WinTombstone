@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 
 namespace WinTombstone;
@@ -16,7 +17,7 @@ internal sealed class WindowPreview(ProcessKey key, nint handle, Rectangle bound
     public Bitmap? TakeImage() => Interlocked.Exchange(ref _image, null);
     public void Dispose() => TakeImage()?.Dispose();
 
-    public static async Task<List<WindowPreview>> PrepareAsync(IEnumerable<ProcessTarget> processes, CancellationToken token)
+    public static async Task<List<WindowPreview>> PrepareAsync(IEnumerable<ProcessTarget> processes, bool blur, CancellationToken token)
     {
         var keys = processes.ToDictionary(p => p.Key.Pid, p => p.Key);
         var result = new List<WindowPreview>();
@@ -40,13 +41,13 @@ internal sealed class WindowPreview(ProcessKey key, nint handle, Rectangle bound
             }
             using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
             budget.CancelAfter(750);
-            long pixelsLeft = 32_000_000; // 限制一次冻结的截图总量，超出后使用占位背景。
+            long pixelsLeft = 32_000_000; // 按 PrintWindow 原图计费，不能因缩小缓存而放宽采集预算。
             foreach (var item in result.Where(p => !p.Minimized))
             {
                 if (budget.IsCancellationRequested) break;
                 long pixels = (long)item.Bounds.Width * item.Bounds.Height;
                 if (pixels > pixelsLeft) continue;
-                await item.CaptureAsync(budget.Token).ConfigureAwait(false);
+                await item.CaptureAsync(blur, budget.Token).ConfigureAwait(false);
                 if (item._image != null) pixelsLeft -= pixels;
             }
             token.ThrowIfCancellationRequested();
@@ -55,7 +56,7 @@ internal sealed class WindowPreview(ProcessKey key, nint handle, Rectangle bound
         catch { foreach (var item in result) item.Dispose(); throw; }
     }
 
-    private async Task CaptureAsync(CancellationToken token)
+    private async Task CaptureAsync(bool blur, CancellationToken token)
     {
         if ((long)Bounds.Width * Bounds.Height > 16_777_216 || !CaptureSlots.Wait(0)) return;
         var capture = Task.Run(() =>
@@ -63,7 +64,8 @@ internal sealed class WindowPreview(ProcessKey key, nint handle, Rectangle bound
             Bitmap? bmp = null;
             try
             {
-                bmp = new Bitmap(Bounds.Width, Bounds.Height);
+                // GDI 截图没有可靠的 alpha 通道，按不透明像素处理，避免缩放时变黑。
+                bmp = new Bitmap(Bounds.Width, Bounds.Height, PixelFormat.Format32bppRgb);
                 bool ok;
                 using (var g = Graphics.FromImage(bmp))
                 {
@@ -71,12 +73,14 @@ internal sealed class WindowPreview(ProcessKey key, nint handle, Rectangle bound
                     try { ok = NativeHelper.PrintWindow(Handle, dc, NativeHelper.PW_RENDERFULLCONTENT) || NativeHelper.PrintWindow(Handle, dc, 0); }
                     finally { g.ReleaseHdc(dc); }
                 }
-                if (ok) return bmp;
-                bmp.Dispose();
-                return null;
+                if (!ok || token.IsCancellationRequested) return null;
+                if (blur) return PreviewImage.CreateBlurred(bmp);
+                var original = bmp;
+                bmp = null; // 仅清晰模式将原图所有权交给预览窗口。
+                return original;
             }
-            catch (Exception ex) { bmp?.Dispose(); Trace.TraceError(ex.ToString()); return null; }
-            finally { CaptureSlots.Release(); }
+            catch (Exception ex) { Trace.TraceError(ex.ToString()); return null; }
+            finally { bmp?.Dispose(); CaptureSlots.Release(); }
         });
         try { _image = await capture.WaitAsync(token).ConfigureAwait(false); }
         catch (OperationCanceledException)
@@ -103,11 +107,15 @@ internal sealed class WindowCover : IWindowCover
     }
     public bool Hidden => !NativeHelper.IsWindowVisible(Original);
 
-    public WindowCover(WindowPreview preview, TargetApp owner, Action resume, Action save)
+    public WindowCover(WindowPreview preview, TargetApp owner, AppSettings settings, Action resume, Action save)
     {
         _preview = preview;
         var image = preview.TakeImage();
-        try { _overlay = new OverlayForm(owner, image, resume, save); }
+        try
+        {
+            _overlay = new OverlayForm(owner, image, resume, save);
+            FormStyle.BindMotion(_overlay, settings);
+        }
         catch { image?.Dispose(); throw; }
     }
 

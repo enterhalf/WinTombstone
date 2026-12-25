@@ -37,6 +37,8 @@
     * **Blacklist**: Set programs that are forbidden to freeze. Important Windows system processes cannot be frozen.
     * **Include child processes**: On by default. Explicitly linked programs are independent of this switch.
     * **Linked apps**: Programs are matched by executable name. A shared process resumes when its final owner releases it. Editing the rules does not change an existing freeze session.
+    * **Appearance → Frozen window preview**: Clear (default) keeps text and details at the original resolution. Blurred reduces each dimension to about one quarter, blurs the preview once and releases the original. This retains about 1/16 of the screenshot pixels, not 1/16 of total app memory or peak capture memory. Changes apply on the next freeze.
+    * **Appearance → Enable window animations**: Turn this off to disable WinTombstone's window transitions immediately, including on existing overlays. When enabled, transitions follow Windows animation settings. This does not affect preview quality.
 * **System Tray**: The software minimizes to the tray. **Right-click** the tray icon to completely exit the program.
 
 ## ❓ Q&A

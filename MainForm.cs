@@ -28,6 +28,7 @@ public partial class MainForm : Form
     {
         _core = core;
         InitializeComponent();
+        FormStyle.BindMotion(this, core.Settings);
         _core.Error += ShowError;
         InitGrid();
         InitEvents();
@@ -45,8 +46,13 @@ public partial class MainForm : Form
 
     private void UserPreferenceChanged(object? sender, UserPreferenceChangedEventArgs e)
     {
-        if (e.Category == UserPreferenceCategory.General && IsHandleCreated && !_released)
-            BeginInvoke(() => { if (!_released) UpdateThemedIcon(); });
+        if (!IsHandleCreated || _released) return;
+        BeginInvoke(() =>
+        {
+            if (_released) return;
+            if (e.Category == UserPreferenceCategory.General) UpdateThemedIcon();
+            FormStyle.RefreshMotion(_core.Settings);
+        });
     }
 
     private void UpdateThemedIcon()
@@ -231,6 +237,7 @@ public partial class MainForm : Form
                 if (!RegisterShortcut(draft)) { MessageBox.Show(Get("HotkeyError"), Text); return false; }
                 _core.Settings.ApplyPreferences(draft);
                 _core.PreferencesChanged();
+                FormStyle.RefreshMotion(_core.Settings);
                 return true;
             });
             if (dialog.ShowDialog(this) == DialogResult.OK) ApplyLanguage();

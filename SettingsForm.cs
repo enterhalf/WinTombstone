@@ -16,9 +16,13 @@ namespace WinTombstone
         public SettingsForm(AppSettings settings, Func<AppSettings, bool> apply)
         {
             InitializeComponent();
+            FormStyle.BindMotion(this, settings);
             _draft = settings.CopyPreferences();
             _apply = apply;
             _children.Checked = _draft.FreezeChildProcesses;
+            _clear.Checked = !_draft.BlurScreenshots;
+            _blurred.Checked = _draft.BlurScreenshots;
+            _animations.Checked = _draft.EnableAnimations;
             _children.Text = Localization.Get("ChildOption");
             btnCancel.Text = Localization.Get("Cancel");
             _tempModifier = _draft.HotkeyModifier;
@@ -40,6 +44,14 @@ namespace WinTombstone
             this.Text = Localization.Get("SetTitle");
 
             tabGeneral.Text = Localization.Get("TabGeneral");
+            tabAppearance.Text = Localization.Get("TabAppearance");
+            _previewLabel.Text = Localization.Get("PreviewLabel");
+            _clear.Text = Localization.Get("ClearPreview");
+            _clearHint.Text = Localization.Get("ClearHint");
+            _blurred.Text = Localization.Get("BlurredPreview");
+            _blurredHint.Text = Localization.Get("BlurredHint");
+            _animations.Text = Localization.Get("WindowAnimations");
+            _motionHint.Text = Localization.Get("MotionHint");
             tabBlacklist.Text = Localization.Get("TabBlacklist");
             tabLinked.Text = Localization.Get("TabLinked");
 
@@ -191,6 +203,8 @@ namespace WinTombstone
             _draft.HotkeyModifier = _tempModifier;
             _draft.HotkeyKey = _tempKey;
             _draft.FreezeChildProcesses = _children.Checked;
+            _draft.BlurScreenshots = _blurred.Checked;
+            _draft.EnableAnimations = _animations.Checked;
             if (!_apply(_draft)) return;
             DialogResult = DialogResult.OK;
         }
