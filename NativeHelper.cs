@@ -1,4 +1,5 @@
-﻿using System.Diagnostics;
+using System.ComponentModel;
+using Microsoft.Win32.SafeHandles;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -6,55 +7,49 @@ namespace WinTombstone
 {
     public static class NativeHelper
     {
-        // ================== 进程路径获取 ==================
-        [DllImport("kernel32.dll", SetLastError = true)]
-        public static extern IntPtr OpenProcess(uint processAccess, bool bInheritHandle, int processId);
+        private const uint Query = 0x1000, Synchronize = 0x100000, SetQuota = 0x100, Terminate = 1;
 
         [DllImport("kernel32.dll", SetLastError = true)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        public static extern bool QueryFullProcessImageName(IntPtr hProcess, int dwFlags, StringBuilder lpExeName, ref int lpdwSize);
+        private static extern SafeProcessHandle OpenProcess(uint access, bool inherit, int pid);
 
-        public const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern bool QueryFullProcessImageName(SafeProcessHandle process, int flags, StringBuilder path, ref int size);
 
-        public static string GetRealProcessPath(int processId)
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetProcessTimes(SafeProcessHandle process, out long created, out long exited, out long kernel, out long user);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        internal static extern uint WaitForSingleObject(SafeProcessHandle handle, uint milliseconds);
+
+        internal static SafeProcessHandle OpenForJob(int pid) => OpenProcess(Query | Synchronize | SetQuota | Terminate, false, pid);
+
+        internal static ProcessTarget? Inspect(SafeProcessHandle handle, int pid)
         {
-            try
-            {
-                IntPtr hProcess = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, processId);
-                if (hProcess != IntPtr.Zero)
-                {
-                    try
-                    {
-                        StringBuilder buffer = new StringBuilder(1024);
-                        int size = buffer.Capacity;
-                        if (QueryFullProcessImageName(hProcess, 0, buffer, ref size))
-                        {
-                            return buffer.ToString();
-                        }
-                    }
-                    finally
-                    {
-                        CloseHandle(hProcess);
-                    }
-                }
-                return System.Diagnostics.Process.GetProcessById(processId).MainModule?.FileName;
-            }
-            catch
-            {
-                return null;
-            }
+            if (handle.IsInvalid || !GetProcessTimes(handle, out long created, out _, out _, out _)) return null;
+            var path = new StringBuilder(1024);
+            int size = path.Capacity;
+            if (!QueryFullProcessImageName(handle, 0, path, ref size)) return null;
+            return new(new(pid, created), path.ToString());
         }
 
-        // ================== Windows 原生挂起/恢复 ==================
-        [DllImport("ntdll.dll", PreserveSig = false)]
-        public static extern void NtSuspendProcess(IntPtr processHandle);
+        internal static ProcessTarget? Inspect(int pid)
+        {
+            using var handle = OpenProcess(Query, false, pid);
+            return Inspect(handle, pid);
+        }
 
-        [DllImport("ntdll.dll", PreserveSig = false)]
-        public static extern void NtResumeProcess(IntPtr processHandle);
+        internal static int ForegroundPid()
+        {
+            GetWindowThreadProcessId(GetForegroundWindow(), out uint pid);
+            return (int)pid;
+        }
+
+        [DllImport("user32.dll")]
+        internal static extern bool DestroyIcon(IntPtr icon);
 
         // ================== 窗口操作 ==================
         [DllImport("user32.dll")]
-        public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+        public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
 
         [DllImport("user32.dll")]
         public static extern bool IsIconic(IntPtr hWnd);
@@ -94,10 +89,10 @@ namespace WinTombstone
         private static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
 
         [DllImport("kernel32.dll", SetLastError = true)]
-        private static extern bool Process32First(IntPtr hSnapshot, ref PROCESSENTRY32 lppe);
+        private static extern bool Process32FirstW(IntPtr hSnapshot, ref PROCESSENTRY32 lppe);
 
         [DllImport("kernel32.dll", SetLastError = true)]
-        private static extern bool Process32Next(IntPtr hSnapshot, ref PROCESSENTRY32 lppe);
+        private static extern bool Process32NextW(IntPtr hSnapshot, ref PROCESSENTRY32 lppe);
 
         [DllImport("kernel32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
@@ -105,7 +100,7 @@ namespace WinTombstone
 
         private const uint TH32CS_SNAPPROCESS = 0x00000002;
 
-        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
         private struct PROCESSENTRY32
         {
             public uint dwSize;
@@ -121,128 +116,72 @@ namespace WinTombstone
             public string szExeFile;
         }
 
-        public static Dictionary<int, List<int>> GetProcessParentChildrenMap()
+        internal static ProcessCatalog Snapshot()
         {
-            var map = new Dictionary<int, List<int>>();
-            IntPtr handle = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-            if (handle == IntPtr.Zero) return map;
-
+            List<ProcessRow> rows = [];
+            var handle = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if (handle == -1) throw new Win32Exception();
             try
             {
-                PROCESSENTRY32 pe = new PROCESSENTRY32();
-                pe.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32));
-
-                if (Process32First(handle, ref pe))
+                var pe = new PROCESSENTRY32 { dwSize = (uint)Marshal.SizeOf<PROCESSENTRY32>() };
+                if (!Process32FirstW(handle, ref pe)) throw new Win32Exception();
+                do
                 {
-                    do
-                    {
-                        int parentId = (int)pe.th32ParentProcessID;
-                        int childId = (int)pe.th32ProcessID;
-
-                        if (!map.ContainsKey(parentId))
-                            map[parentId] = new List<int>();
-
-                        map[parentId].Add(childId);
-
-                    } while (Process32Next(handle, ref pe));
-                }
+                    rows.Add(new((int)pe.th32ProcessID, (int)pe.th32ParentProcessID, pe.szExeFile));
+                } while (Process32NextW(handle, ref pe));
+                if (Marshal.GetLastWin32Error() != 18) throw new Win32Exception(); // ERROR_NO_MORE_FILES
             }
-            finally
-            {
-                CloseHandle(handle);
-            }
-
-            return map;
+            finally { CloseHandle(handle); }
+            return new ProcessCatalog(rows, Inspect);
         }
 
-        public const uint PROCESS_ALL_ACCESS = 0x1FFFFF;
-
-        // ================== Job Object 冻结机制 ==================
         [DllImport("kernel32.dll", SetLastError = true)]
-        public static extern IntPtr CreateJobObjectW(IntPtr lpJobAttributes, string lpName);
+        private static extern SafeFileHandle CreateJobObjectW(IntPtr attributes, IntPtr name);
 
         [DllImport("kernel32.dll", SetLastError = true)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        public static extern bool AssignProcessToJobObject(IntPtr hJob, IntPtr hProcess);
+        private static extern bool AssignProcessToJobObject(SafeFileHandle job, SafeProcessHandle process);
 
         [DllImport("kernel32.dll", SetLastError = true)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        public static extern bool SetInformationJobObject(IntPtr hJob, int JobObjectInfoClass, IntPtr lpJobObjectInfo, uint cbJobObjectInfoLength);
+        private static extern bool SetInformationJobObject(SafeFileHandle job, int kind, ref JobLimits info, uint size);
 
-        public const int JobObjectFreezeInformation = 18;
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool SetInformationJobObject(SafeFileHandle job, int kind, ref FreezeInfo info, uint size);
+
+        // x64 JOBOBJECT_EXTENDED_LIMIT_INFORMATION；避免后续新建的子进程隐式继承冻结 Job。
+        [StructLayout(LayoutKind.Sequential)]
+        private struct JobLimits
+        {
+            public long ProcessTime, JobTime;
+            public uint Flags;
+            public nuint MinWorkingSet, MaxWorkingSet;
+            public uint ActiveLimit;
+            public nuint Affinity;
+            public uint Priority, Scheduling;
+            public ulong ReadCount, WriteCount, OtherCount, ReadBytes, WriteBytes, OtherBytes;
+            public nuint ProcessMemory, JobMemory, PeakProcessMemory, PeakJobMemory;
+        }
 
         [StructLayout(LayoutKind.Sequential, Size = 16)]
-        public struct JOBOBJECT_FREEZE_INFORMATION
-        {
-            public uint Flags;
-            public byte Freeze;
-            public byte Swap;
-            public ushort Spare;
-            public uint WakeFilterHigh;
-            public uint WakeFilterLow;
-        }
+        private struct FreezeInfo { public uint Flags; public byte Freeze; }
 
-        public static bool JobFreeze(IntPtr hJob, bool freeze)
+        internal static SafeFileHandle AssignJob(SafeProcessHandle process)
         {
-            var info = new JOBOBJECT_FREEZE_INFORMATION();
-            info.Flags = 1;
-            info.Freeze = (byte)(freeze ? 1 : 0);
-            info.Swap = 0;
-
-            int size = 16;
-            IntPtr pInfo = Marshal.AllocHGlobal(size);
+            var job = CreateJobObjectW(0, 0);
             try
             {
-                Marshal.StructureToPtr(info, pInfo, false);
-                return SetInformationJobObject(hJob, JobObjectFreezeInformation, pInfo, (uint)size);
+                if (job.IsInvalid) throw new Win32Exception();
+                var limits = new JobLimits { Flags = 0x1000 }; // JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK
+                if (!SetInformationJobObject(job, 9, ref limits, (uint)Marshal.SizeOf<JobLimits>())) throw new Win32Exception();
+                if (!AssignProcessToJobObject(job, process)) throw new Win32Exception();
+                return job;
             }
-            finally
-            {
-                Marshal.FreeHGlobal(pInfo);
-            }
+            catch { job.Dispose(); throw; }
         }
 
-        // ================== Job Object CPU 限流机制 ==================
-        public const int JobObjectCpuRateControlInformation = 15;
-        public const uint JOB_OBJECT_CPU_RATE_CONTROL_ENABLE = 0x1;
-        public const uint JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP = 0x4;
-
-        [StructLayout(LayoutKind.Explicit)]
-        public struct JOBOBJECT_CPU_RATE_CONTROL_INFORMATION
+        internal static void SetFrozen(SafeFileHandle job, bool frozen)
         {
-            [FieldOffset(0)] public uint ControlFlags;
-            [FieldOffset(4)] public AnonymousUnion Anonymous;
-
-            [StructLayout(LayoutKind.Explicit)]
-            public struct AnonymousUnion
-            {
-                [FieldOffset(0)] public uint CpuRate;
-                [FieldOffset(0)] public uint Weight;
-            }
-        }
-
-        public static bool JobThrottle(IntPtr hJob, int cpuPercent)
-        {
-            var info = new JOBOBJECT_CPU_RATE_CONTROL_INFORMATION
-            {
-                ControlFlags = JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
-                Anonymous = new JOBOBJECT_CPU_RATE_CONTROL_INFORMATION.AnonymousUnion
-                {
-                    CpuRate = (uint)cpuPercent * 100
-                }
-            };
-
-            int size = Marshal.SizeOf(typeof(JOBOBJECT_CPU_RATE_CONTROL_INFORMATION));
-            IntPtr pInfo = Marshal.AllocHGlobal(size);
-            try
-            {
-                Marshal.StructureToPtr(info, pInfo, false);
-                return SetInformationJobObject(hJob, JobObjectCpuRateControlInformation, pInfo, (uint)size);
-            }
-            finally
-            {
-                Marshal.FreeHGlobal(pInfo);
-            }
+            var info = new FreezeInfo { Flags = 1, Freeze = frozen ? (byte)1 : (byte)0 };
+            if (!SetInformationJobObject(job, 18, ref info, (uint)Marshal.SizeOf<FreezeInfo>())) throw new Win32Exception();
         }
 
         // ================== 鼠标捕获释放 ==================
@@ -359,6 +298,7 @@ namespace WinTombstone
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
 
+        public const uint SWP_ASYNCWINDOWPOS = 0x4000;
         public const uint SWP_NOSIZE = 0x0001;
         public const uint SWP_NOMOVE = 0x0002;
         public const uint SWP_NOZORDER = 0x0004;
@@ -387,23 +327,16 @@ namespace WinTombstone
             return true;
         }
 
-        public static List<IntPtr> GetVisibleWindowsForProcess(int processId)
+        internal static List<(int Pid, nint Window)> TaskbarWindows(HashSet<int> pids)
         {
-            List<IntPtr> handles = new List<IntPtr>();
-            EnumWindows(delegate (IntPtr hWnd, IntPtr lParam)
+            var result = new List<(int, nint)>();
+            if (!EnumWindows((window, _) =>
             {
-                GetWindowThreadProcessId(hWnd, out uint pid);
-                if (pid == processId && IsWindowVisible(hWnd))
-                {
-                    GetWindowRect(hWnd, out RECT r);
-                    if (r.Right - r.Left != 0 || r.Bottom - r.Top != 0)
-                    {
-                        handles.Add(hWnd);
-                    }
-                }
+                GetWindowThreadProcessId(window, out uint pid);
+                if (pids.Contains((int)pid) && IsTaskbarWindow(window)) result.Add(((int)pid, window));
                 return true;
-            }, IntPtr.Zero);
-            return handles;
+            }, 0)) throw new Win32Exception();
+            return result;
         }
 
         // ================== SeDebugPrivilege 提权 ==================
@@ -411,7 +344,7 @@ namespace WinTombstone
         private static extern bool OpenProcessToken(IntPtr ProcessHandle, uint DesiredAccess, out IntPtr TokenHandle);
 
         [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Auto)]
-        private static extern bool LookupPrivilegeValue(string lpSystemName, string lpName, out long lpLuid);
+        private static extern bool LookupPrivilegeValue(string? lpSystemName, string lpName, out long lpLuid);
 
         [DllImport("advapi32.dll", SetLastError = true)]
         private static extern bool AdjustTokenPrivileges(IntPtr TokenHandle, bool DisableAllPrivileges, ref TOKEN_PRIVILEGES NewState, uint BufferLength, IntPtr PreviousState, IntPtr ReturnLength);
@@ -433,7 +366,7 @@ namespace WinTombstone
             IntPtr hToken = IntPtr.Zero;
             try
             {
-                if (!OpenProcessToken(System.Diagnostics.Process.GetCurrentProcess().Handle, TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, out hToken))
+                if (!OpenProcessToken(new IntPtr(-1), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, out hToken))
                     return false;
 
                 TOKEN_PRIVILEGES tp = new TOKEN_PRIVILEGES();

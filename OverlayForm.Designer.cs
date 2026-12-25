@@ -1,4 +1,4 @@
-﻿namespace WinTombstone
+namespace WinTombstone
 {
     partial class OverlayForm
     {
@@ -8,9 +8,10 @@
         {
             if (disposing)
             {
+                if (_targetApp != null) _targetApp.PropertyChanged -= TargetChanged;
                 if (components != null) components.Dispose();
                 if (_screenshot != null) _screenshot.Dispose();
-                if (_cachedOverlay != null) _cachedOverlay.Dispose();
+                _appIcon?.Dispose();
                 if (_statusFont != null) _statusFont.Dispose();
                 if (_overlayBrush != null) _overlayBrush.Dispose();
             }
@@ -22,9 +23,9 @@
         private void InitializeComponent()
         {
             this.SuspendLayout();
-            // 
+            //
             // OverlayForm
-            // 
+            //
             this.AutoScaleDimensions = new System.Drawing.SizeF(7F, 17F);
             this.AutoScaleMode = System.Windows.Forms.AutoScaleMode.Font;
             this.BackColor = System.Drawing.Color.Black;

@@ -1,4 +1,4 @@
-﻿# WinTombstone
+# WinTombstone
 
 ![Platform](https://img.shields.io/badge/Platform-Windows-0078D6?style=flat-square)
 ![.NET](https://img.shields.io/badge/.NET-10.0-512BD4?style=flat-square)
@@ -35,21 +35,22 @@
 * **Settings**
     * **Shortcut Key**: The default shortcut is **`Ctrl + ~`** and can be customized.
     * **Blacklist**: Set programs that are forbidden to freeze. Important Windows system processes cannot be frozen.
-    * **Associated Freezing**: Supports setting associated processes. Suspending the main program will also suspend its related child processes. This is suitable for Android game emulators.
+    * **Include child processes**: On by default. Explicitly linked programs are independent of this switch.
+    * **Linked apps**: Programs are matched by executable name. A shared process resumes when its final owner releases it. Editing the rules does not change an existing freeze session.
 * **System Tray**: The software minimizes to the tray. **Right-click** the tray icon to completely exit the program.
 
 ## ❓ Q&A
-* Why is a pure black Tombstone Window sometimes generated?
-    * This happens because the program is minimized when it is being frozen, preventing a screenshot of the window from being taken. A black window is used as a compromise to ensure a good user experience (no window pop-up during automatic background freezing).
-* Unable to freeze certain programs?
-    * WinSCP cannot be frozen; the author has not yet found the reason.
-* Unable to unfreeze?
-    * You might have the secondary Settings/Instructions window open.
-    * Try exiting the application, which will automatically unfreeze all programs.
-    * Manually resume the program using [System Informer](https://www.systeminformer.com/).
-    * Kill the frozen software.
-* Other abnormal situations?
-    * Close the software, delete the `settings.json` file in the same directory as the software, and then reopen the software.
+* Why is a screenshot missing?
+    * Minimized windows and slow or oversized captures use a placeholder. You can still click to resume.
+* What happens if freezing fails?
+    * If a selected process exits or cannot be added to a Job, the operation rolls back. WinTombstone does not take over processes suspended by other tools.
+* How do I exit safely?
+    * Exit from the system tray. Pending freezes are cancelled, owned processes and windows are restored, and settings are flushed before exit. If recovery fails, use Retry or Unfreeze All. Recovery is not guaranteed after forced termination, a crash or power loss.
+    * Settings are stored in `settings.json` beside the executable. Invalid JSON is backed up before being replaced. Errors are logged to `%LOCALAPPDATA%\WinTombstone\errors.log`.
+
+## Regression checks
+
+On Windows x64 with the .NET 10 SDK, run `dotnet run --project tests/WinTombstone.Checks.csproj -c Release -p:Platform=x64`. Append `-- --native --render` to exercise a dedicated test process and check WinForms layout.
 
 ## 🙌 Acknowledgements
 

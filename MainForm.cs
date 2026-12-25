@@ -1,465 +1,387 @@
-﻿using Microsoft.Win32;
+using System.ComponentModel;
 using System.Diagnostics;
-using System.Threading;
+using System.Drawing.Drawing2D;
+using Microsoft.Win32;
+using static WinTombstone.Localization;
 
-namespace WinTombstone
+namespace WinTombstone;
+
+public partial class MainForm : Form
 {
-    public partial class MainForm : Form
+    private readonly CoreManager _core;
+    private readonly Label _heading = new() { AutoSize = true, ForeColor = FormStyle.Ink };
+    private readonly Label _summary = new() { AutoSize = true, ForeColor = FormStyle.Muted };
+    private readonly Label _status = new() { AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft, Dock = DockStyle.Bottom };
+    private readonly Font _titleFont = new("Segoe UI", 14, FontStyle.Bold);
+    private readonly Font _headerFont = new("Segoe UI", 9, FontStyle.Bold);
+    private readonly BindingSource _source = new();
+    private Icon? _trayImage;
+    private int _hotkeyId;
+    private bool _exitRequested, _released, _settingsOpen;
+    private TargetApp? _dragItem;
+    private Rectangle _dragBox;
+    private int Px(int value) => LogicalToDeviceUnits(value);
+
+    public MainForm() : this(new CoreManager()) { }
+
+    internal MainForm(CoreManager core)
     {
-        private readonly CoreManager _core;
-        private const int HOTKEY_ID = 9000;
-        private DateTime _ignoreTimerUntil = DateTime.MinValue;
-
-        private Rectangle _dragBox;
-        private int _dragRowIndex = -1;
-        private int _timerBusy;
-
-        public MainForm()
+        _core = core;
+        InitializeComponent();
+        _core.Error += ShowError;
+        InitGrid();
+        InitEvents();
+        ApplyLanguage();
+        UpdateThemedIcon();
+        SystemEvents.UserPreferenceChanged += UserPreferenceChanged;
+        Shown += (_, _) =>
         {
-            InitializeComponent();
-            InitializeCustomIcon();
+            if (!RegisterShortcut(_core.Settings)) ShowError(Get("HotkeyError"));
+            else Ready();
+            if (_core.LoadWarning != null) ShowError(Get("Backup") + " " + _core.LoadWarning);
+            timerCheck.Start();
+        };
+    }
 
-            _core = new CoreManager();
+    private void UserPreferenceChanged(object? sender, UserPreferenceChangedEventArgs e)
+    {
+        if (e.Category == UserPreferenceCategory.General && IsHandleCreated && !_released)
+            BeginInvoke(() => { if (!_released) UpdateThemedIcon(); });
+    }
 
-            InitGrid();
-            InitEvents();
-            ApplyLanguage();
-
-            RegisterGlobalHotkey();
+    private void UpdateThemedIcon()
+    {
+        bool dark = Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "SystemUsesLightTheme", 1) is 0;
+        int size = Math.Max(NativeHelper.GetSystemMetrics(NativeHelper.SM_CXICON), 32);
+        using var bitmap = new Bitmap(size, size);
+        using (var g = Graphics.FromImage(bitmap))
+        using (var pen = new Pen(dark ? Color.White : FormStyle.Accent, Math.Max(1.5f, size / 16f)))
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            Snowflake.Draw(g, pen, size / 2f, size / 2f, size * .42f);
         }
-
-        private void InitializeCustomIcon()
+        var handle = bitmap.GetHicon();
+        try
         {
-            UpdateThemedIcon();
-            SystemEvents.UserPreferenceChanged += (s, e) =>
-            {
-                if (e.Category == UserPreferenceCategory.General)
-                {
-                    BeginInvoke(new Action(UpdateThemedIcon));
-                }
-            };
+            using var borrowed = Icon.FromHandle(handle);
+            var old = _trayImage;
+            _trayImage = (Icon)borrowed.Clone();
+            Icon = notifyIcon1.Icon = _trayImage;
+            old?.Dispose();
         }
+        finally { NativeHelper.DestroyIcon(handle); }
+    }
 
-        private void UpdateThemedIcon()
+    private void InitGrid()
+    {
+        MinimumSize = new Size(Px(690), Px(385));
+        BackColor = FormStyle.Surface;
+        Padding = new Padding(Px(20), 0, Px(20), 0);
+        pnlTop.Height = Px(84);
+        pnlTop.Padding = new Padding(0, Px(24), 0, Px(24));
+        _heading.Location = new(Px(44), Px(15));
+        _heading.Font = _titleFont;
+        _summary.Location = new(Px(46), Px(46));
+        pnlTop.Paint += (_, e) => DrawMark(e.Graphics, Px(18), Px(41), Px(15));
+        pnlTop.Controls.AddRange([_heading, _summary]);
+        btnUnfreezeAll.Dock = DockStyle.Right;
+        btnUnfreezeAll.Width = Px(126);
+        btnHelp.Width = btnSettings.Width = Px(78);
+        FormStyle.Button(btnUnfreezeAll, true);
+        FormStyle.Button(btnSettings, false);
+        FormStyle.Button(btnHelp, false);
+        _status.Height = Px(42);
+        Controls.Add(_status);
+        _status.SendToBack();
+
+        dgvList.EnableHeadersVisualStyles = false;
+        dgvList.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
+        dgvList.ColumnHeadersHeight = Px(40);
+        dgvList.ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.None;
+        dgvList.ColumnHeadersDefaultCellStyle = new() { Font = _headerFont, ForeColor = FormStyle.Muted,
+            BackColor = Color.FromArgb(229, 237, 247), Alignment = DataGridViewContentAlignment.MiddleCenter };
+        dgvList.DefaultCellStyle = new() { ForeColor = FormStyle.Ink, BackColor = Color.White,
+            SelectionForeColor = FormStyle.Ink, SelectionBackColor = Color.FromArgb(228, 240, 255),
+            Alignment = DataGridViewContentAlignment.MiddleCenter };
+        dgvList.CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal;
+        dgvList.GridColor = FormStyle.Line;
+        dgvList.RowTemplate.Height = Px(46);
+        dgvList.AllowDrop = true;
+        dgvList.AutoGenerateColumns = false;
+        dgvList.Columns.AddRange(
+            new DataGridViewTextBoxColumn { Name = "ColName", DataPropertyName = nameof(TargetApp.AppName), ReadOnly = true, FillWeight = 185 },
+            new DataGridViewButtonColumn { Name = "ColFrozen", FlatStyle = FlatStyle.Flat, ReadOnly = true, FillWeight = 107 },
+            new DataGridViewCheckBoxColumn { Name = "ColAuto", DataPropertyName = nameof(TargetApp.AutoFreeze), FillWeight = 95 },
+            new DataGridViewTextBoxColumn { Name = "ColTimeout", DataPropertyName = nameof(TargetApp.TimeoutSeconds), FillWeight = 105 },
+            new DataGridViewButtonColumn { Name = "ColAction", FlatStyle = FlatStyle.Flat, ReadOnly = true, FillWeight = 75 });
+        foreach (DataGridViewColumn col in dgvList.Columns) col.SortMode = DataGridViewColumnSortMode.NotSortable;
+        dgvList.Columns[0].DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleLeft;
+        dgvList.Columns[0].DefaultCellStyle.Padding = new Padding(Px(14), 0, 0, 0);
+        dgvList.Columns[0].HeaderCell.Style = dgvList.Columns[0].DefaultCellStyle.Clone();
+        dgvList.CellFormatting += FormatCell;
+        dgvList.CellPainting += PaintAction;
+        dgvList.Paint += PaintEmpty;
+        _source.DataSource = _core.Settings.Whitelist;
+        dgvList.DataSource = _source;
+    }
+
+    private static void DrawMark(Graphics g, int x, int y, int r)
+    {
+        using var pen = new Pen(FormStyle.Accent, Math.Max(2, r / 7f)) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        Snowflake.Draw(g, pen, x, y, r);
+    }
+
+    private void PaintEmpty(object? sender, PaintEventArgs e)
+    {
+        if (dgvList.Rows.Count > 0) return;
+        int mid = (dgvList.Height + dgvList.ColumnHeadersHeight) / 2;
+        DrawMark(e.Graphics, dgvList.Width / 2, mid - Px(37), Px(24));
+        TextRenderer.DrawText(e.Graphics, Get("EmptyTitle"), _titleFont, new Rectangle(0, mid, dgvList.Width, Px(32)), FormStyle.Ink, TextFormatFlags.HorizontalCenter);
+        string message = _hotkeyId == 0 ? Get("HotkeyError") : string.Format(Get("EmptyBody"), Shortcut());
+        TextRenderer.DrawText(e.Graphics, message, Font, new Rectangle(0, mid + Px(36), dgvList.Width, Px(45)), FormStyle.Muted, TextFormatFlags.HorizontalCenter);
+    }
+
+    private void FormatCell(object? sender, DataGridViewCellFormattingEventArgs e)
+    {
+        if (e.RowIndex < 0 || dgvList.Rows[e.RowIndex].DataBoundItem is not TargetApp app) return;
+        if (e.ColumnIndex == 1) e.Value = Get(app.Busy ? "Busy" : app.NeedsRetry ? "Retry" : app.IsFrozen ? "Thaw" : "Freeze");
+        if (e.ColumnIndex == 4) e.Value = Get("ActionDelete");
+        if (e.ColumnIndex == 0 && e.CellStyle != null)
+            e.CellStyle.ForeColor = app.NeedsRetry ? Color.Firebrick : app.IsFrozen ? FormStyle.Accent : FormStyle.Ink;
+    }
+
+    private void PaintAction(object? sender, DataGridViewCellPaintingEventArgs e)
+    {
+        if (e.RowIndex < 0 || e.ColumnIndex is not (1 or 4) || e.Graphics == null ||
+            dgvList.Rows[e.RowIndex].DataBoundItem is not TargetApp app) return;
+        e.PaintBackground(e.CellBounds, true);
+        bool remove = e.ColumnIndex == 4;
+        var color = remove || app.NeedsRetry ? Color.Firebrick : FormStyle.Accent;
+        if (app.Busy) color = FormStyle.Muted;
+        var box = e.CellBounds;
+        box.Inflate(-Px(8), -Px(8));
+        if (!remove)
         {
-            bool isDark = IsSystemDarkMode();
-            Color iconColor = isDark ? Color.White : Color.Black;
-
-            int iconSize = NativeHelper.GetSystemMetrics(NativeHelper.SM_CXICON);
-            if (iconSize < 32) iconSize = 32;
-
-            using (Bitmap bmp = new Bitmap(iconSize, iconSize))
-            using (Graphics g = Graphics.FromImage(bmp))
-            {
-                g.Clear(Color.Transparent);
-                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-
-                float cx = iconSize / 2f;
-                float cy = iconSize / 2f;
-                float radius = iconSize * 0.42f;
-
-                using (Pen pen = new Pen(iconColor, Math.Max(1.5f, iconSize / 16f)))
-                {
-                    pen.StartCap = System.Drawing.Drawing2D.LineCap.Round;
-                    pen.EndCap = System.Drawing.Drawing2D.LineCap.Round;
-                    DrawSnowflake(g, pen, cx, cy, radius);
-                }
-
-                var oldIcon = this.Icon;
-                Icon newIcon = Icon.FromHandle(bmp.GetHicon());
-                this.Icon = newIcon;
-                notifyIcon1.Icon = newIcon;
-
-                if (oldIcon != null && oldIcon != newIcon) oldIcon.Dispose();
-            }
+            using var brush = new SolidBrush(app.NeedsRetry ? Color.MistyRose : app.IsFrozen ? FormStyle.Accent : FormStyle.Surface);
+            e.Graphics.FillRectangle(brush, box);
+            if (app.IsFrozen && !app.NeedsRetry) color = Color.White;
         }
+        TextRenderer.DrawText(e.Graphics, e.FormattedValue?.ToString(), Font, box, color,
+            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+        e.Handled = true;
+    }
 
-        private static void DrawSnowflake(Graphics g, Pen pen, float cx, float cy, float radius)
+    private void UpdateSummary() => _summary.Text = string.Format(Get("Count"), _source.Count, _core.Settings.Whitelist.Count(a => a.IsFrozen));
+
+    private void ApplyLanguage()
+    {
+        Text = notifyIcon1.Text = Get("Title");
+        _heading.Text = "WinTombstone";
+        foreach (DataGridViewColumn column in dgvList.Columns) column.HeaderText = Get(column.Name);
+        btnUnfreezeAll.Text = Get("UnfreezeAll");
+        btnHelp.Text = Get("Help");
+        btnSettings.Text = settingsMenuItemMain.Text = settingsMenuItemTray.Text = Get("Settings");
+        exitMenuItem.Text = Get("Exit");
+        UpdateSummary();
+        Ready();
+    }
+
+    private string Shortcut()
+    {
+        var settings = _core.Settings;
+        int mods = settings.HotkeyModifier;
+        string key = settings.HotkeyKey == (int)Keys.Oemtilde ? "~" : ((Keys)settings.HotkeyKey).ToString();
+        return ((mods & 2) != 0 ? "Ctrl + " : "") + ((mods & 1) != 0 ? "Alt + " : "") + ((mods & 4) != 0 ? "Shift + " : "") + key;
+    }
+
+    private void Ready()
+    {
+        _status.ForeColor = FormStyle.Muted;
+        _status.Text = _hotkeyId == 0 ? Get("HotkeyError") : $"{Get("Ready")}   {Shortcut()}";
+        dgvList.Invalidate();
+    }
+
+    private void ShowError(string message)
+    {
+        if (_released) return;
+        _status.ForeColor = Color.Firebrick;
+        _status.Text = message;
+        if (!Visible || WindowState == FormWindowState.Minimized) notifyIcon1.ShowBalloonTip(3000, Text, message, ToolTipIcon.Warning);
+    }
+
+    private bool RegisterShortcut(AppSettings settings)
+    {
+        if (_hotkeyId != 0 && settings.HotkeyModifier == _core.Settings.HotkeyModifier && settings.HotkeyKey == _core.Settings.HotkeyKey) return true;
+        int next = _hotkeyId == 9000 ? 9001 : 9000;
+        if (!NativeHelper.RegisterHotKey(Handle, next, (uint)settings.HotkeyModifier | 0x4000, (uint)settings.HotkeyKey)) return false;
+        if (_hotkeyId != 0) NativeHelper.UnregisterHotKey(Handle, _hotkeyId);
+        _hotkeyId = next;
+        return true;
+    }
+
+    private void OpenSettings(object? sender, EventArgs e)
+    {
+        if (_settingsOpen) return;
+        _settingsOpen = true;
+        try
         {
-            const int arms = 6;
-            float branchAngle = (float)(Math.PI / 4);
-            float branchStart = 0.45f;
-            float branchEnd = 0.75f;
-            float branchLen = radius * 0.38f;
-
-            for (int i = 0; i < arms; i++)
+            using var dialog = new SettingsForm(_core.Settings, draft =>
             {
-                float angle = (float)(i * Math.PI * 2 / arms - Math.PI / 2);
-                float dx = (float)Math.Cos(angle);
-                float dy = (float)Math.Sin(angle);
-
-                float ex = cx + dx * radius;
-                float ey = cy + dy * radius;
-                g.DrawLine(pen, cx, cy, ex, ey);
-
-                for (int s = -1; s <= 1; s += 2)
-                {
-                    float bAngle = angle + branchAngle * s;
-                    float bdx = (float)Math.Cos(bAngle);
-                    float bdy = (float)Math.Sin(bAngle);
-
-                    float bx1 = cx + dx * radius * branchStart;
-                    float by1 = cy + dy * radius * branchStart;
-                    g.DrawLine(pen, bx1, by1, bx1 + bdx * branchLen, by1 + bdy * branchLen);
-
-                    float bx2 = cx + dx * radius * branchEnd;
-                    float by2 = cy + dy * radius * branchEnd;
-                    g.DrawLine(pen, bx2, by2, bx2 + bdx * branchLen * 0.7f, by2 + bdy * branchLen * 0.7f);
-                }
-            }
+                if (!RegisterShortcut(draft)) { MessageBox.Show(Get("HotkeyError"), Text); return false; }
+                _core.Settings.ApplyPreferences(draft);
+                _core.PreferencesChanged();
+                return true;
+            });
+            if (dialog.ShowDialog(this) == DialogResult.OK) ApplyLanguage();
         }
+        finally { _settingsOpen = false; }
+    }
 
-        private bool IsSystemDarkMode()
+    private void InitEvents()
+    {
+        _core.Settings.Whitelist.ListChanged += (_, e) =>
         {
-            try
-            {
-                const string keyName = @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
-                object value = Registry.GetValue(keyName, "SystemUsesLightTheme", null);
-                if (value == null) value = Registry.GetValue(keyName, "AppsUseLightTheme", 1);
-                if (value is int intVal) return intVal == 0;
-            }
-            catch { }
-            return false;
-        }
-
-        private void InitGrid()
-        {
-            dgvList.AutoGenerateColumns = false;
-            dgvList.AllowUserToAddRows = false;
-            dgvList.AllowDrop = true;
-
-            dgvList.Columns.Add(new DataGridViewTextBoxColumn { Name = "colName", DataPropertyName = "AppName", ReadOnly = true });
-            dgvList.Columns.Add(new DataGridViewCheckBoxColumn { Name = "colFrozen", DataPropertyName = "IsFrozen" });
-            dgvList.Columns.Add(new DataGridViewCheckBoxColumn { Name = "colAuto", DataPropertyName = "AutoFreeze" });
-            dgvList.Columns.Add(new DataGridViewTextBoxColumn { Name = "colTimeout", DataPropertyName = "TimeoutSeconds" });
-
-            var colType = new DataGridViewComboBoxColumn
-            {
-                Name = "colType",
-                DataPropertyName = "FreezeType",
-                DataSource = Enum.GetValues(typeof(FreezeType)),
-                FlatStyle = FlatStyle.Flat
-            };
-            dgvList.Columns.Add(colType);
-
-            var btnDel = new DataGridViewButtonColumn
-            {
-                Name = "colAction",
-                UseColumnTextForButtonValue = true
-            };
-            dgvList.Columns.Add(btnDel);
-
-            dgvList.DataSource = new BindingSource { DataSource = _core.Settings.Whitelist };
-        }
-
-        private void ApplyLanguage()
-        {
-            Text = Localization.Get("Title");
-            notifyIcon1.Text = Localization.Get("Title");
-
-            dgvList.Columns["colName"].HeaderText = Localization.Get("ColName");
-            dgvList.Columns["colFrozen"].HeaderText = Localization.Get("ColFrozen");
-            dgvList.Columns["colAuto"].HeaderText = Localization.Get("ColAuto");
-            dgvList.Columns["colTimeout"].HeaderText = Localization.Get("ColTimeout");
-            dgvList.Columns["colType"].HeaderText = Localization.Get("ColType");
-            dgvList.Columns["colAction"].HeaderText = Localization.Get("ColAction");
-            (dgvList.Columns["colAction"] as DataGridViewButtonColumn).Text = Localization.Get("ActionDelete");
-
-            btnUnfreezeAll.Text = Localization.Get("UnfreezeAll");
-            btnHelp.Text = Localization.Get("Help");
-            btnSettings.Text = Localization.Get("Settings");
-
-            settingsMenuItemMain.Text = Localization.Get("Settings");
-            settingsMenuItemTray.Text = Localization.Get("Settings");
-            exitMenuItem.Text = Localization.Get("Exit");
-
-            RefreshGrid();
-        }
-
-        private void RegisterGlobalHotkey()
-        {
-            NativeHelper.UnregisterHotKey(this.Handle, HOTKEY_ID);
-            NativeHelper.RegisterHotKey(this.Handle, HOTKEY_ID, (uint)_core.Settings.HotkeyModifier, (uint)_core.Settings.HotkeyKey);
-        }
-
-        private void InitEvents()
-        {
-            _core.AppStateChanged += (app) =>
-            {
-                if (IsDisposed) return;
-                BeginInvoke(new Action(RefreshGrid));
-            };
-
-            dgvList.CellContentClick += DgvList_CellContentClick;
-            dgvList.CellValueChanged += (s, e) =>
-            {
-                if (e.RowIndex < 0) return;
-
-                string colName = dgvList.Columns[e.ColumnIndex].Name;
-
-                if (colName == "colAuto" || colName == "colTimeout" || colName == "colType")
-                {
-                    _core.SaveSettings();
-                }
-            };
-            dgvList.CurrentCellDirtyStateChanged += (s, e) =>
-            {
-                if (dgvList.IsCurrentCellDirty)
-                {
-                    if (dgvList.CurrentCell is DataGridViewCheckBoxCell || dgvList.CurrentCell is DataGridViewComboBoxCell)
-                        dgvList.CommitEdit(DataGridViewDataErrorContexts.Commit);
-                }
-            };
-
-            dgvList.MouseMove += DgvList_MouseMove;
-            dgvList.MouseDown += DgvList_MouseDown;
-            dgvList.DragOver += (s, e) => e.Effect = DragDropEffects.Move;
-            dgvList.DragDrop += DgvList_DragDrop;
-
-            this.FormClosing += (s, e) => {
-                if (e.CloseReason == CloseReason.UserClosing)
-                {
-                    e.Cancel = true;
-                    Hide();
-                    _core.SaveSettings();
-                }
-                else
-                {
-                    _core.SaveSettings(forceImmediate: true);
-                }
-            };
-
-            exitMenuItem.Click += (s, e) => {
-                _core.RestoreAll();
-                _core.SaveSettings(forceImmediate: true);
-                Application.Exit();
-            };
-
-            settingsMenuItemMain.Click += OpenSettings;
-            settingsMenuItemTray.Click += OpenSettings;
-            btnSettings.Click += OpenSettings;
-
-            btnHelp.Click += (s, e) => MessageBox.Show(Localization.Get("HelpContent"), Localization.Get("HelpTitle"), MessageBoxButtons.OK, MessageBoxIcon.Information);
-
-            notifyIcon1.MouseClick += (s, e) => {
-                if (e.Button == MouseButtons.Left) { Show(); WindowState = FormWindowState.Normal; Activate(); }
-            };
-
-            btnUnfreezeAll.Click += (s, e) => {
-                SetFreezeCooldown(2);
-                _core.RestoreAll();
-                RefreshGrid();
+            if (_released) return;
+            UpdateSummary();
+            if (e.ListChangedType != ListChangedType.ItemChanged || e.PropertyDescriptor?.Name is nameof(TargetApp.AutoFreeze) or nameof(TargetApp.TimeoutSeconds))
                 _core.SaveSettings();
-                notifyIcon1.ShowBalloonTip(2000, Localization.Get("MsgOpDone"), Localization.Get("MsgAllRestored"), ToolTipIcon.Info);
-            };
-        }
-
-        private void OpenSettings(object sender, EventArgs e)
+            if (e.NewIndex >= 0 && e.NewIndex < dgvList.RowCount) dgvList.InvalidateRow(e.NewIndex);
+        };
+        dgvList.CellContentClick += CellClicked;
+        dgvList.CurrentCellDirtyStateChanged += (_, _) =>
         {
-            using (var settingsForm = new SettingsForm(_core))
-            {
-                if (settingsForm.ShowDialog() == DialogResult.OK)
-                {
-                    RegisterGlobalHotkey();
-                    if (settingsForm.LanguageChanged)
-                    {
-                        ApplyLanguage();
-                    }
-                }
-            }
-        }
-
-        private void DgvList_MouseDown(object sender, MouseEventArgs e)
-        {
-            _dragRowIndex = dgvList.HitTest(e.X, e.Y).RowIndex;
-            if (_dragRowIndex != -1)
-            {
-                Size dragSize = SystemInformation.DragSize;
-                _dragBox = new Rectangle(new Point(e.X - (dragSize.Width / 2), e.Y - (dragSize.Height / 2)), dragSize);
-            }
-            else _dragBox = Rectangle.Empty;
-        }
-
-        private void DgvList_MouseMove(object sender, MouseEventArgs e)
-        {
-            if ((e.Button & MouseButtons.Left) == MouseButtons.Left)
-            {
-                if (_dragBox != Rectangle.Empty && !_dragBox.Contains(e.X, e.Y))
-                    dgvList.DoDragDrop(dgvList.Rows[_dragRowIndex], DragDropEffects.Move);
-            }
-        }
-
-        private void DgvList_DragDrop(object sender, DragEventArgs e)
-        {
-            Point clientPoint = dgvList.PointToClient(new Point(e.X, e.Y));
-            int targetRowIndex = dgvList.HitTest(clientPoint.X, clientPoint.Y).RowIndex;
-
-            if (targetRowIndex != -1 && _dragRowIndex != -1 && _dragRowIndex != targetRowIndex)
-            {
-                var list = _core.Settings.Whitelist;
-                var item = list[_dragRowIndex];
-                list.RemoveAt(_dragRowIndex);
-                list.Insert(targetRowIndex, item);
-                RefreshGrid();
-                _core.SaveSettings();
-            }
-        }
-
-        private void DgvList_CellContentClick(object sender, DataGridViewCellEventArgs e)
-        {
-            if (e.RowIndex < 0) return;
-            var app = _core.Settings.Whitelist[e.RowIndex];
-
-            if (dgvList.Columns[e.ColumnIndex].Name == "colAction")
-            {
-                if (app.IsFrozen) _core.UnfreezeApp(app);
-                _core.Settings.Whitelist.RemoveAt(e.RowIndex);
-                RefreshGrid();
-                _core.SaveSettings();
-            }
-            else if (dgvList.Columns[e.ColumnIndex].Name == "colFrozen")
-            {
+            if (dgvList.IsCurrentCellDirty && dgvList.CurrentCell is DataGridViewCheckBoxCell)
                 dgvList.CommitEdit(DataGridViewDataErrorContexts.Commit);
-                SetFreezeCooldown(2);
-                if (app.IsFrozen)
-                {
-                    app.IsAutoFrozen = false;
-                    _core.FreezeApp(app);
-                }
-                else
-                {
-                    _core.UnfreezeApp(app);
-                }
-            }
-        }
-
-        private void RefreshGrid()
+        };
+        dgvList.CellValidating += (_, e) =>
         {
-            if (dgvList.IsCurrentCellInEditMode) return;
-            (dgvList.DataSource as BindingSource)?.ResetBindings(false);
-        }
-
-        protected override void WndProc(ref Message m)
+            if (e.ColumnIndex != 3 || !dgvList.IsCurrentCellInEditMode) return;
+            if (!int.TryParse(e.FormattedValue?.ToString(), out int value) || value is < 1 or > TargetApp.MaxTimeout)
+            {
+                e.Cancel = true;
+                ShowError(Get("TimeoutError"));
+            }
+            else Ready();
+        };
+        dgvList.DataError += (_, e) => { e.ThrowException = false; ShowError(Get("TimeoutError")); };
+        dgvList.CellToolTipTextNeeded += (_, e) =>
         {
-            if (m.Msg == 0x0312 && m.WParam.ToInt32() == HOTKEY_ID)
-            {
-                AddNewAppAndFreezeFromForeground();
-            }
-            base.WndProc(ref m);
-        }
-
-        private void SetFreezeCooldown(double seconds) => _ignoreTimerUntil = DateTime.Now.AddSeconds(seconds);
-
-        private void AddNewAppAndFreezeFromForeground()
+            if (e.RowIndex >= 0 && e.ColumnIndex == 0 && dgvList.Rows[e.RowIndex].DataBoundItem is TargetApp app) e.ToolTipText = app.ExePath;
+        };
+        dgvList.MouseDown += (_, e) =>
         {
-            IntPtr hWnd = NativeHelper.GetForegroundWindow();
-            if (hWnd == IntPtr.Zero) return;
-
-            NativeHelper.GetWindowThreadProcessId(hWnd, out uint pid);
-
-            string path = NativeHelper.GetRealProcessPath((int)pid);
-
-            if (string.IsNullOrEmpty(path))
-            {
-                System.Diagnostics.Debug.WriteLine($"[Error] 无法获取进程路径, PID: {pid}");
-                return;
-            }
-
-            if (_core.IsBlacklisted(path))
-            {
-                Console.WriteLine($"[Core] 跳过黑名单应用: {path}");
-                return;
-            }
-
-            SetFreezeCooldown(2.0);
-
-            var targetApp = _core.Settings.Whitelist.FirstOrDefault(a => a.ExePath.Equals(path, StringComparison.OrdinalIgnoreCase));
-
-            if (targetApp == null)
-            {
-                targetApp = new TargetApp
-                {
-                    AppName = Path.GetFileNameWithoutExtension(path),
-                    ExePath = path,
-                    LastActiveTime = DateTime.Now,
-                    TimeoutSeconds = 30,
-                    FreezeType = _core.Settings.DefaultFreezeType
-                };
-                _core.Settings.Whitelist.Add(targetApp);
-                _core.SaveSettings();
-                RefreshGrid();
-
-                targetApp.IsAutoFrozen = false;
-                _core.FreezeApp(targetApp);
-                string mode = targetApp.FreezeType == FreezeType.Throttle ? Localization.Get("MsgThrottled") : Localization.Get("MsgFrozen");
-                notifyIcon1.ShowBalloonTip(1000, Localization.Get("MsgAddSuccess"), $"{targetApp.AppName} " + mode, ToolTipIcon.Info);
-            }
-            else if (!targetApp.IsFrozen)
-            {
-                targetApp.IsAutoFrozen = false;
-                _core.FreezeApp(targetApp);
-            }
-        }
-
-        private async void timerCheck_Tick(object sender, EventArgs e)
+            var hit = dgvList.HitTest(e.X, e.Y);
+            _dragItem = hit is { ColumnIndex: 0, RowIndex: >= 0 } ? dgvList.Rows[hit.RowIndex].DataBoundItem as TargetApp : null;
+            _dragBox = new(e.Location, Size.Empty);
+            _dragBox.Inflate(SystemInformation.DragSize);
+        };
+        dgvList.MouseMove += (_, e) =>
         {
-            if (DateTime.Now < _ignoreTimerUntil) return;
-            if (Interlocked.CompareExchange(ref _timerBusy, 1, 0) != 0) return;
+            if (_dragItem == null || e.Button != MouseButtons.Left || _dragBox.Contains(e.Location)) return;
+            dgvList.DoDragDrop(_dragItem, DragDropEffects.Move);
+            _dragItem = null;
+        };
+        dgvList.DragOver += (_, e) => e.Effect = _dragItem == null ? DragDropEffects.None : DragDropEffects.Move;
+        dgvList.DragDrop += (_, e) =>
+        {
+            var pt = dgvList.PointToClient(new(e.X, e.Y));
+            int row = dgvList.HitTest(pt.X, pt.Y).RowIndex;
+            var list = _core.Settings.Whitelist;
+            if (row < 0 || _dragItem == null || !list.Contains(_dragItem) || row == list.IndexOf(_dragItem)) return;
+            list.Remove(_dragItem);
+            list.Insert(row, _dragItem);
+        };
+        btnSettings.Click += OpenSettings;
+        settingsMenuItemMain.Click += OpenSettings;
+        settingsMenuItemTray.Click += OpenSettings;
+        btnHelp.Click += (_, _) => MessageBox.Show(this, Get("HelpContent"), Get("HelpTitle"));
+        notifyIcon1.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) { Show(); WindowState = FormWindowState.Normal; Activate(); } };
+        btnUnfreezeAll.CausesValidation = false;
+        btnUnfreezeAll.Click += (_, _) => { if (_core.RestoreAll()) { Ready(); _status.Text = Get("MsgAllRestored"); } };
+        exitMenuItem.Click += (_, _) => { _exitRequested = true; Close(); };
+    }
 
-            try
-            {
-                IntPtr fgWin = NativeHelper.GetForegroundWindow();
-                string fgPath = null;
-
-                if (fgWin != IntPtr.Zero)
-                {
-                    NativeHelper.GetWindowThreadProcessId(fgWin, out uint fgPid);
-                    fgPath = NativeHelper.GetRealProcessPath((int)fgPid);
-                }
-
-                TargetApp toUnfreeze = null;
-                TargetApp toFreeze = null;
-
-                foreach (var app in _core.Settings.Whitelist)
-                {
-                    bool isForeground = fgPath != null &&
-                        string.Equals(app.ExePath, fgPath, StringComparison.OrdinalIgnoreCase);
-
-                    if (isForeground)
-                    {
-                        app.LastActiveTime = DateTime.Now;
-                        // 只有自动冻结的才在回到前台时自动解冻，手动冻结的不管
-                        if (app.IsFrozen && app.IsAutoFrozen)
-                            toUnfreeze = app;
-                    }
-                    else
-                    {
-                        if (app.AutoFreeze && !app.IsFrozen)
-                        {
-                            if ((DateTime.Now - app.LastActiveTime).TotalSeconds > app.TimeoutSeconds)
-                            {
-                                SetFreezeCooldown(1.0);
-                                toFreeze = app;
-                            }
-                        }
-                    }
-                }
-
-                if (toUnfreeze != null)
-                {
-                    toUnfreeze.IsAutoFrozen = false;
-                    await Task.Run(() => _core.UnfreezeApp(toUnfreeze));
-                }
-                else if (toFreeze != null)
-                {
-                    toFreeze.IsAutoFrozen = true;
-                    await Task.Run(() => _core.FreezeApp(toFreeze));
-                }
-            }
-            finally
-            {
-                Interlocked.Exchange(ref _timerBusy, 0);
-            }
+    private async void CellClicked(object? sender, DataGridViewCellEventArgs e)
+    {
+        if (e.RowIndex < 0 || dgvList.Rows[e.RowIndex].DataBoundItem is not TargetApp app || app.Busy) return;
+        if (e.ColumnIndex == 4)
+        {
+            if (_core.Unfreeze(app)) _core.Settings.Whitelist.Remove(app);
         }
+        else if (e.ColumnIndex == 1)
+        {
+            Ready();
+            if (app.IsFrozen) _core.Unfreeze(app);
+            else await _core.FreezeAsync(app);
+        }
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == 0x0312 && _hotkeyId != 0 && m.WParam == _hotkeyId && !_exitRequested) FreezeForeground();
+        base.WndProc(ref m);
+    }
+
+    private async void FreezeForeground()
+    {
+        if (_core.Busy) { ShowError(Get("Busy")); return; }
+        int pid = NativeHelper.ForegroundPid();
+        if (pid == Environment.ProcessId || NativeHelper.Inspect(pid) is not { } target) return;
+        if (_core.IsBlacklisted(target.Path)) { ShowError(Get("Protected")); return; }
+        var list = _core.Settings.Whitelist;
+        var app = list.FirstOrDefault(a => StringComparer.OrdinalIgnoreCase.Equals(a.ExePath, target.Path));
+        if (app == null)
+        {
+            app = new() { ExePath = target.Path, AppName = Path.GetFileNameWithoutExtension(target.Path) };
+            list.Add(app);
+        }
+        if (!app.IsFrozen && await _core.FreezeAsync(app, expected: target.Key) && !_released)
+            notifyIcon1.ShowBalloonTip(1000, Get("MsgFrozen"), app.AppName, ToolTipIcon.Info);
+    }
+
+    private async void timerCheck_Tick(object? sender, EventArgs e)
+    {
+        try { await _core.TickAsync(); }
+        catch (Exception ex) { Trace.TraceError(ex.ToString()); ShowError(ex.Message); }
+    }
+
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        base.OnFormClosing(e);
+        if (e.CloseReason == CloseReason.UserClosing && !_exitRequested)
+        {
+            e.Cancel = true;
+            Hide();
+            return;
+        }
+        timerCheck.Stop();
+        dgvList.EndEdit();
+        if (!_core.RestoreAll())
+        {
+            e.Cancel = true;
+            MessageBox.Show(Get("RestoreError"), Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        try { _core.Flush(); }
+        catch (Exception ex)
+        {
+            Trace.TraceError(ex.ToString());
+            if (MessageBox.Show(Get("ExitSave"), Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) e.Cancel = true;
+        }
+        if (e.Cancel) { _exitRequested = false; timerCheck.Start(); }
+    }
+
+    private void ReleaseResources()
+    {
+        if (_released) return;
+        _released = true;
+        SystemEvents.UserPreferenceChanged -= UserPreferenceChanged;
+        if (IsHandleCreated && _hotkeyId != 0) NativeHelper.UnregisterHotKey(Handle, _hotkeyId);
+        notifyIcon1.Visible = false;
+        _core.Dispose();
+        _source.Dispose();
+        _titleFont.Dispose();
+        _headerFont.Dispose();
+        _trayImage?.Dispose();
     }
 }

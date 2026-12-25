@@ -1,8 +1,10 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <DefaultItemExcludes>$(DefaultItemExcludes);tests\**;test_throttle\**</DefaultItemExcludes>
     <Nullable>enable</Nullable>
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -11,14 +13,6 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <Compile Remove="test_throttle\**" />
-    <EmbeddedResource Remove="test_throttle\**" />
-    <None Remove="test_throttle\**" />
+    <InternalsVisibleTo Include="WinTombstone.Checks" />
   </ItemGroup>
-
-  <ItemGroup>
-    <PackageReference Include="System.Management" Version="10.0.0" />
-  </ItemGroup>
-
-
 </Project>

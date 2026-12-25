@@ -1,4 +1,4 @@
-﻿# Win墓碑 (WinTombstone)
+# Win墓碑 (WinTombstone)
 
 ![Platform](https://img.shields.io/badge/Platform-Windows-0078D6?style=flat-square)
 ![.NET](https://img.shields.io/badge/.NET-10.0-512BD4?style=flat-square)
@@ -36,21 +36,27 @@
   * **设置**
     *  **快捷键**: 默认快捷键为 **`Ctrl + ~`**，可自行设置。
     *   **黑名单**: 设置禁止冻结的程序，重要的Windows系统进程不可冻结。
-    *   **关联冻结**: 支持设置关联进程，冻结主程序时连带挂起相关子进程。适用于安卓游戏模拟器
+    *   **同时冻结子进程**：默认开启。关闭后不再递归选择子进程；显式关联的程序仍受关联规则控制。
+    *   **关联冻结**：按可执行文件名匹配。若两个应用共用一个进程，最后一个持有者解冻时才恢复它。修改关联规则不会改变已冻结的进程集合。
 *   **系统托盘**: 软件最小化至托盘，**右键**托盘图标可彻底退出程序。
 
 ## ❓ Q&A
-* 为什么有时候会生成纯黑色的墓碑窗口？
-    * 因为该程序在被冻结的时候是最小化的状态，无法获取窗口的截图，为保证用户体验（后台自动冻结时不弹出窗口）妥协使用黑色窗口。
-* 无法冻结某些程序？
-    * WinSCP无法冻结，作者未能找到原因。
-* 无法解冻？
-    * 可能没关设置&说明的二级窗口。
-    * 尝试退出程序，会自动解冻所有程序。
-    * 用[System Informer](https://www.systeminformer.com/)手动恢复程序。
-    * 杀死被冻结软件。
-* 其他异常情况？
-    * 关闭软件，然后将软件同目录下的settings.json删除，最后再打开软件。
+* 为什么有时候看不到窗口截图？
+    * 原窗口最小化、截图超时或超出截图预算时会显示占位背景，点击仍可恢复。
+* 冻结失败怎么办？
+    * 应用已退出、受保护或无法加入 Job 时，本次冻结会回滚。不会尝试接管其他工具挂起的进程。
+* 如何安全退出？
+    * 右键托盘图标退出会先取消准备中的冻结，再恢复本次运行持有的进程和窗口，最后等待配置写入。若提示“重试解冻”，请重试或执行“全部解冻”，不要直接强制结束 Win墓碑。强制终止、崩溃或断电后无法保证自动恢复。
+    * 配置保存在程序目录下的 `settings.json`。读取到损坏的 JSON 时会先备份原文件。运行错误记录在 `%LOCALAPPDATA%\WinTombstone\errors.log`。
+
+## 回归检查
+
+在 Windows x64 和 .NET 10 SDK 下运行。默认检查使用模拟 Job 和临时配置，不接触实际进程。`--native` 仅冻结测试自己启动的独立窗口进程，`--render` 额外检查 WinForms 布局。
+
+```powershell
+dotnet run --project tests/WinTombstone.Checks.csproj -c Release -p:Platform=x64
+dotnet run --project tests/WinTombstone.Checks.csproj -c Release -p:Platform=x64 -- --native --render
+```
 
 ## 编译命令
 

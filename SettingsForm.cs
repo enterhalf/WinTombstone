@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Windows.Forms;
@@ -7,29 +7,26 @@ namespace WinTombstone
 {
     public partial class SettingsForm : Form
     {
-        private readonly CoreManager _core;
+        private readonly AppSettings _draft;
+        private readonly Func<AppSettings, bool> _apply;
         private int _tempModifier;
         private int _tempKey;
 
-        public bool LanguageChanged { get; private set; } = false;
 
-        public SettingsForm(CoreManager core)
+        public SettingsForm(AppSettings settings, Func<AppSettings, bool> apply)
         {
             InitializeComponent();
-            _core = core;
-
-            _tempModifier = _core.Settings.HotkeyModifier;
-            _tempKey = _core.Settings.HotkeyKey;
+            _draft = settings.CopyPreferences();
+            _apply = apply;
+            _children.Checked = _draft.FreezeChildProcesses;
+            _children.Text = Localization.Get("ChildOption");
+            btnCancel.Text = Localization.Get("Cancel");
+            _tempModifier = _draft.HotkeyModifier;
+            _tempKey = _draft.HotkeyKey;
 
             cmbLanguage.Items.Add("CN");
             cmbLanguage.Items.Add("EN");
             cmbLanguage.SelectedItem = Localization.CurrentLanguage;
-
-            cmbDefaultFreezeType.Items.Add(Localization.Get("FreezeTypeFreeze"));
-            cmbDefaultFreezeType.Items.Add(Localization.Get("FreezeTypeThrottle"));
-            cmbDefaultFreezeType.SelectedIndex = (int)_core.Settings.DefaultFreezeType;
-
-            numThrottleCpu.Value = _core.Settings.ThrottleCpuPercent;
 
             UpdateHotkeyDisplay();
             RefreshBlacklist();
@@ -49,16 +46,11 @@ namespace WinTombstone
             lblLanguage.Text = Localization.Get("LblLang");
             lblHotkey.Text = Localization.Get("LblHotkey");
             btnSave.Text = Localization.Get("BtnSave");
-
-            lblDefaultFreezeType.Text = Localization.Get("LblDefaultFreezeType");
-            lblThrottleCpu.Text = Localization.Get("LblThrottleCpu");
-
-            // 更新冻结方式下拉框的显示文本（语言可能已切换）
-            int prevIdx = cmbDefaultFreezeType.SelectedIndex;
-            cmbDefaultFreezeType.Items.Clear();
-            cmbDefaultFreezeType.Items.Add(Localization.Get("FreezeTypeFreeze"));
-            cmbDefaultFreezeType.Items.Add(Localization.Get("FreezeTypeThrottle"));
-            cmbDefaultFreezeType.SelectedIndex = prevIdx >= 0 ? prevIdx : 0;
+            lblInputTip.Text = Localization.Get("LblBlacklistInput");
+            lblMainAppInput.Text = Localization.Get("LblMainAppInput");
+            lblLinkedAppsInput.Text = Localization.Get("LblLinkedAppsInput");
+            btnAddBlacklist.Text = btnAddLinked.Text = Localization.Get("BtnAdd");
+            btnRemoveBlacklist.Text = btnRemoveLinked.Text = Localization.Get("BtnRemove");
         }
 
         private void UpdateHotkeyDisplay()
@@ -69,10 +61,10 @@ namespace WinTombstone
             if ((_tempModifier & 4) != 0) mod += "Shift + ";
 
             Keys k = (Keys)_tempKey;
-            txtHotkey.Text = mod + k.ToString();
+            txtHotkey.Text = mod + (k == Keys.Oemtilde ? "~" : k.ToString());
         }
 
-        private void txtHotkey_KeyDown(object sender, KeyEventArgs e)
+        private void txtHotkey_KeyDown(object? sender, KeyEventArgs e)
         {
             e.SuppressKeyPress = true;
             if (e.KeyCode == Keys.ControlKey || e.KeyCode == Keys.ShiftKey || e.KeyCode == Keys.Menu) return;
@@ -92,37 +84,37 @@ namespace WinTombstone
         private void RefreshBlacklist()
         {
             lstBlacklist.Items.Clear();
-            foreach (var item in CoreManager.SystemBlacklist)
+            foreach (var item in CoreManager.SystemBlacklist.Order(StringComparer.OrdinalIgnoreCase))
             {
                 lstBlacklist.Items.Add($"[System] {item}");
             }
-            foreach (var item in _core.Settings.Blacklist)
+            foreach (var item in _draft.Blacklist)
             {
                 lstBlacklist.Items.Add(item);
             }
         }
 
-        private void btnAddBlacklist_Click(object sender, EventArgs e)
+        private void btnAddBlacklist_Click(object? sender, EventArgs e)
         {
-            string name = txtBlacklistInput.Text.Trim().ToLower();
+            string name = Path.GetFileName(txtBlacklistInput.Text.Trim()).ToLowerInvariant();
             if (string.IsNullOrEmpty(name)) return;
             if (!name.EndsWith(".exe")) name += ".exe";
 
-            if (CoreManager.SystemBlacklist.Contains(name) || _core.Settings.Blacklist.Contains(name))
+            if (CoreManager.SystemBlacklist.Contains(name) || _draft.Blacklist.Contains(name, StringComparer.OrdinalIgnoreCase))
             {
                 MessageBox.Show(Localization.Get("MsgExists"));
                 return;
             }
 
-            _core.Settings.Blacklist.Add(name);
+            _draft.Blacklist.Add(name);
             txtBlacklistInput.Clear();
             RefreshBlacklist();
         }
 
-        private void btnRemoveBlacklist_Click(object sender, EventArgs e)
+        private void btnRemoveBlacklist_Click(object? sender, EventArgs e)
         {
             if (lstBlacklist.SelectedItem == null) return;
-            string item = lstBlacklist.SelectedItem.ToString();
+            string item = (string)lstBlacklist.SelectedItem;
 
             if (item.StartsWith("[System]"))
             {
@@ -130,25 +122,25 @@ namespace WinTombstone
                 return;
             }
 
-            _core.Settings.Blacklist.Remove(item);
+            _draft.Blacklist.Remove(item);
             RefreshBlacklist();
         }
 
         private void RefreshLinkedApps()
         {
             lstLinkedApps.Items.Clear();
-            if (_core.Settings.LinkedApps == null) return;
+            if (_draft.LinkedApps == null) return;
 
-            foreach (var kvp in _core.Settings.LinkedApps)
+            foreach (var kvp in _draft.LinkedApps)
             {
                 string linkedStr = string.Join(", ", kvp.Value);
                 lstLinkedApps.Items.Add($"{kvp.Key} => {linkedStr}");
             }
         }
 
-        private void btnAddLinked_Click(object sender, EventArgs e)
+        private void btnAddLinked_Click(object? sender, EventArgs e)
         {
-            string mainApp = txtMainApp.Text.Trim().ToLower();
+            string mainApp = Path.GetFileName(txtMainApp.Text.Trim()).ToLowerInvariant();
             string linkedAppsRaw = txtLinkedApps.Text.Trim();
 
             if (string.IsNullOrEmpty(mainApp) || string.IsNullOrEmpty(linkedAppsRaw))
@@ -159,57 +151,48 @@ namespace WinTombstone
 
             if (!mainApp.EndsWith(".exe")) mainApp += ".exe";
 
-            if (_core.Settings.LinkedApps.ContainsKey(mainApp))
+            if (_draft.LinkedApps.ContainsKey(mainApp))
             {
-                var result = MessageBox.Show(Localization.Get("MsgExists") + " Overwrite?", "Confirm", MessageBoxButtons.YesNo);
+                var result = MessageBox.Show(Localization.Get("Overwrite"), Text, MessageBoxButtons.YesNo);
                 if (result == DialogResult.No) return;
             }
 
             var list = linkedAppsRaw.Split(new[] { ',', '，', ';' }, StringSplitOptions.RemoveEmptyEntries)
-                                    .Select(x => x.Trim().ToLower())
+                                    .Select(x => Path.GetFileName(x.Trim()).ToLowerInvariant())
                                     .Where(x => !string.IsNullOrEmpty(x))
                                     .Select(x => x.EndsWith(".exe") ? x : x + ".exe")
-                                    .ToList();
+                                    .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
             if (list.Count > 0)
             {
-                _core.Settings.LinkedApps[mainApp] = list;
+                _draft.LinkedApps[mainApp] = list;
                 txtMainApp.Clear();
                 txtLinkedApps.Clear();
                 RefreshLinkedApps();
             }
         }
 
-        private void btnRemoveLinked_Click(object sender, EventArgs e)
+        private void btnRemoveLinked_Click(object? sender, EventArgs e)
         {
             if (lstLinkedApps.SelectedItem == null) return;
-            string selected = lstLinkedApps.SelectedItem.ToString();
+            string selected = (string)lstLinkedApps.SelectedItem;
             string mainKey = selected.Split(new[] { " => " }, StringSplitOptions.None)[0].Trim();
 
-            if (_core.Settings.LinkedApps.ContainsKey(mainKey))
+            if (_draft.LinkedApps.ContainsKey(mainKey))
             {
-                _core.Settings.LinkedApps.Remove(mainKey);
+                _draft.LinkedApps.Remove(mainKey);
                 RefreshLinkedApps();
             }
         }
 
-        private void btnSave_Click(object sender, EventArgs e)
+        private void btnSave_Click(object? sender, EventArgs e)
         {
-            string newLang = cmbLanguage.SelectedItem.ToString();
-            if (Localization.CurrentLanguage != newLang)
-            {
-                Localization.CurrentLanguage = newLang;
-                LanguageChanged = true;
-            }
-
-            _core.Settings.HotkeyModifier = _tempModifier;
-            _core.Settings.HotkeyKey = _tempKey;
-            _core.Settings.DefaultFreezeType = (FreezeType)cmbDefaultFreezeType.SelectedIndex;
-            _core.Settings.ThrottleCpuPercent = (int)numThrottleCpu.Value;
-            _core.SaveSettings();
-
+            _draft.Language = (string?)cmbLanguage.SelectedItem ?? "CN";
+            _draft.HotkeyModifier = _tempModifier;
+            _draft.HotkeyKey = _tempKey;
+            _draft.FreezeChildProcesses = _children.Checked;
+            if (!_apply(_draft)) return;
             DialogResult = DialogResult.OK;
-            Close();
         }
     }
 }
