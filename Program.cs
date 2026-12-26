@@ -20,7 +20,7 @@ internal static class Program
         {
             NativeHelper.EnableDebugPrivilege();
             using var core = new CoreManager();
-            using var main = new MainForm(core);
+            using var main = new TrayHost(core);
             Application.Run(main);
         }
         catch (Exception ex) { FatalError(ex); }

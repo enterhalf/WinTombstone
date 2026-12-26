@@ -7,7 +7,7 @@ internal sealed class CoreManager : IDisposable
 {
     public static readonly FrozenSet<string> SystemBlacklist = new[]
     {
-        "explorer.exe", "taskmgr.exe", "wintombstone.exe", "searchui.exe", "searchapp.exe",
+        "explorer.exe", "taskmgr.exe", "wintombstone.exe", "wintombstone.shell.exe", "searchui.exe", "searchapp.exe",
         "shellexperiencehost.exe", "lockapp.exe", "csrss.exe", "winlogon.exe", "wininit.exe",
         "lsass.exe", "services.exe", "smss.exe", "dwm.exe", "svchost.exe", "system", "registry"
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
@@ -23,6 +23,9 @@ internal sealed class CoreManager : IDisposable
     public AppSettings Settings => _store.Settings;
     public string? LoadWarning => _store.LoadWarning;
     public event Action<string>? Error;
+    // 只有可复用的空闲 Job 时，无需每秒采样前台窗口或遍历进程。
+    public int MonitorInterval => Settings.Whitelist.Any(a => a.IsFrozen || a.AutoFreeze && !IsBlacklisted(a.ExePath))
+        ? 1000 : _registry.HasEntries ? 15000 : 0;
     public bool Busy => _preparation != null;
 
     public CoreManager(string? path = null, Func<int>? foreground = null, Func<long>? clock = null)
@@ -101,7 +104,7 @@ internal sealed class CoreManager : IDisposable
             foreach (var preview in previews)
             {
                 var key = preview.Key;
-                var cover = new WindowCover(preview, app, Settings, () => ResumeFromWindow(key), SaveSettings);
+                var cover = new WindowCover(preview, app, Settings, () => ResumeFromWindow(key));
                 _registry.Attach(key, cover);
             }
             // 异步隐藏必须在挂起进程前处理完。无响应则回滚，而不是把 UI 一并卡住。
@@ -173,6 +176,7 @@ internal sealed class CoreManager : IDisposable
         try
         {
             if (!_registry.Reap()) Report("RestoreError");
+            if (!_registry.HasSessions && !Settings.Whitelist.Any(a => a.AutoFreeze)) return;
             int activePid = _foreground();
             var automatic = _registry.AutomaticOwners(activePid);
             if (automatic.Length > 0)
@@ -209,6 +213,7 @@ internal sealed class CoreManager : IDisposable
         _disposed = true;
         CancelPreparation();
         _registry.Dispose();
+        OverlayForm.FinishTransitions();
         _store.Dispose();
     }
 }

@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Drawing.Imaging;
 using Microsoft.Win32.SafeHandles;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -47,6 +48,82 @@ namespace WinTombstone
         [DllImport("user32.dll")]
         internal static extern bool DestroyIcon(IntPtr icon);
 
+        [DllImport("user32.dll", EntryPoint = "SetWindowLongW", SetLastError = true)]
+        private static extern int SetWindowLong(nint hwnd, int index, int value);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetLayeredWindowAttributes(nint hwnd, uint key, byte alpha, uint flags);
+
+        [DllImport("user32.dll")]
+        internal static extern bool IsZoomed(nint hwnd);
+
+        internal static bool BeginOverlayFade(nint window)
+        {
+            // 只改即将销毁的墓碑。穿透输入、不抢焦点，实际应用从解冻的第一帧就可以操作。
+            const int layered = 0x80000, transparent = 0x20, noActivate = 0x08000000;
+            int style = GetWindowLong(window, GWL_EXSTYLE) | layered | transparent | noActivate;
+            if (SetWindowLong(window, GWL_EXSTYLE, style) == 0 && Marshal.GetLastPInvokeError() != 0) return false;
+            return SetOverlayAlpha(window, 255);
+        }
+
+        internal static bool SetOverlayAlpha(nint window, byte alpha) => SetLayeredWindowAttributes(window, 0, alpha, 2);
+
+        internal static bool PlaceAbove(nint overlay, nint original)
+        {
+            nint previous = GetWindow(original, GW_HWNDPREV);
+            if (previous == overlay) return true;
+            // 紧挨置顶窗口时用 HWND_TOP，避免把普通墓碑提升到置顶组。
+            const int topmost = 0x8;
+            if (previous != 0 && (GetWindowLong(previous, GWL_EXSTYLE) & topmost) != 0) previous = 0;
+            return SetWindowPos(overlay, previous, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+
+        // ================== 墓碑绘制 ==================
+        [StructLayout(LayoutKind.Sequential)]
+        private struct BitmapInfoHeader(int width, int height)
+        {
+            public uint Size = 40;
+            public int Width = width, Height = -height; // 自上而下的 32 位 BI_RGB
+            public ushort Planes = 1, Bits = 32;
+            public uint Compression, ImageSize;
+            public int XPelsPerMeter, YPelsPerMeter;
+            public uint ColorsUsed, ColorsImportant;
+        }
+
+        [DllImport("gdi32.dll")]
+        private static extern int SetStretchBltMode(nint dc, int mode);
+        [DllImport("gdi32.dll")]
+        private static extern bool SetBrushOrgEx(nint dc, int x, int y, out Point previous);
+        [DllImport("gdi32.dll")]
+        private static extern int StretchDIBits(nint dc, int x, int y, int w, int h, int sx, int sy, int sw, int sh,
+            nint data, in BitmapInfoHeader info, uint usage, uint operation);
+        // 直接从截图向窗口 DC 绘制。缩放受 WM_PAINT 裁剪区限制，不回读整窗。
+        internal static bool PaintPreview(Graphics g, Bitmap image, Rectangle bounds)
+        {
+            int w = image.Width, h = image.Height;
+            var pixels = image.LockBits(new(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+            try
+            {
+                if (pixels.Stride != w * 4) return false;
+                var dc = g.GetHdc();
+                try
+                {
+                    const int halftone = 4;
+                    const uint srcCopy = 0x00CC0020;
+                    int mode = SetStretchBltMode(dc, halftone);
+                    if (mode == 0) return false;
+                    bool restoreOrigin = SetBrushOrgEx(dc, 0, 0, out var origin);
+                    int copied = StretchDIBits(dc, bounds.X, bounds.Y, bounds.Width, bounds.Height, 0, 0, w, h,
+                        pixels.Scan0, new(w, h), 0, srcCopy);
+                    SetStretchBltMode(dc, mode);
+                    if (restoreOrigin) SetBrushOrgEx(dc, origin.X, origin.Y, out _);
+                    return copied > 0;
+                }
+                finally { g.ReleaseHdc(dc); }
+            }
+            finally { image.UnlockBits(pixels); }
+        }
+
         // ================== 窗口操作 ==================
         private const uint SPI_GETCLIENTAREAANIMATION = 0x1042;
         private const uint DWMWA_TRANSITIONS_FORCEDISABLED = 3;
@@ -60,10 +137,10 @@ namespace WinTombstone
         internal static bool ClientAnimationsEnabled() =>
             SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, out int enabled, 0) && enabled != 0;
 
-        internal static void SetWindowAnimations(nint hwnd, bool enabled)
+        internal static void DisableWindowTransitions(nint hwnd)
         {
             // 仅设置自己的窗口，不修改目标窗口或系统选项。DWM 不支持时不影响冻结和恢复。
-            int disabled = enabled ? 0 : 1;
+            int disabled = 1;
             _ = DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, in disabled, sizeof(int));
         }
 

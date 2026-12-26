@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 
 namespace WinTombstone;
 
-internal sealed class WindowPreview(ProcessKey key, nint handle, Rectangle bounds, bool minimized) : IDisposable
+internal sealed class WindowPreview(ProcessKey key, nint handle, Rectangle bounds, bool minimized, bool blur) : IDisposable
 {
     // PrintWindow 可能一直等待目标程序。限制后台调用数量，超时后使用占位图；
     // HDC、位图始终由执行 PrintWindow 的线程持有到调用真正结束。
@@ -13,6 +13,7 @@ internal sealed class WindowPreview(ProcessKey key, nint handle, Rectangle bound
     public nint Handle { get; } = handle;
     public Rectangle Bounds { get; } = bounds;
     public bool Minimized { get; } = minimized;
+    public bool Blurred { get; } = blur;
     private Bitmap? _image;
     public Bitmap? TakeImage() => Interlocked.Exchange(ref _image, null);
     public void Dispose() => TakeImage()?.Dispose();
@@ -37,7 +38,7 @@ internal sealed class WindowPreview(ProcessKey key, nint handle, Rectangle bound
                 }
                 else if (!NativeHelper.GetWindowRect(hwnd, out rect)) continue;
                 if (rect.Width <= 0 || rect.Height <= 0) continue;
-                result.Add(new(keys[pid], hwnd, new(rect.Left, rect.Top, rect.Width, rect.Height), minimized));
+                result.Add(new(keys[pid], hwnd, new(rect.Left, rect.Top, rect.Width, rect.Height), minimized, blur));
             }
             using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
             budget.CancelAfter(750);
@@ -47,7 +48,7 @@ internal sealed class WindowPreview(ProcessKey key, nint handle, Rectangle bound
                 if (budget.IsCancellationRequested) break;
                 long pixels = (long)item.Bounds.Width * item.Bounds.Height;
                 if (pixels > pixelsLeft) continue;
-                await item.CaptureAsync(blur, budget.Token).ConfigureAwait(false);
+                await item.CaptureAsync(budget.Token).ConfigureAwait(false);
                 if (item._image != null) pixelsLeft -= pixels;
             }
             token.ThrowIfCancellationRequested();
@@ -56,7 +57,7 @@ internal sealed class WindowPreview(ProcessKey key, nint handle, Rectangle bound
         catch { foreach (var item in result) item.Dispose(); throw; }
     }
 
-    private async Task CaptureAsync(bool blur, CancellationToken token)
+    private async Task CaptureAsync(CancellationToken token)
     {
         if ((long)Bounds.Width * Bounds.Height > 16_777_216 || !CaptureSlots.Wait(0)) return;
         var capture = Task.Run(() =>
@@ -74,7 +75,7 @@ internal sealed class WindowPreview(ProcessKey key, nint handle, Rectangle bound
                     finally { g.ReleaseHdc(dc); }
                 }
                 if (!ok || token.IsCancellationRequested) return null;
-                if (blur) return PreviewImage.CreateBlurred(bmp);
+                if (Blurred) return PreviewImage.CreateBlurred(bmp);
                 var original = bmp;
                 bmp = null; // 仅清晰模式将原图所有权交给预览窗口。
                 return original;
@@ -107,13 +108,13 @@ internal sealed class WindowCover : IWindowCover
     }
     public bool Hidden => !NativeHelper.IsWindowVisible(Original);
 
-    public WindowCover(WindowPreview preview, TargetApp owner, AppSettings settings, Action resume, Action save)
+    public WindowCover(WindowPreview preview, TargetApp owner, AppSettings settings, Action resume)
     {
         _preview = preview;
         var image = preview.TakeImage();
         try
         {
-            _overlay = new OverlayForm(owner, image, resume, save);
+            _overlay = new OverlayForm(owner, image, resume, preview.Blurred);
             FormStyle.BindMotion(_overlay, settings);
         }
         catch { image?.Dispose(); throw; }
@@ -124,14 +125,17 @@ internal sealed class WindowCover : IWindowCover
     public void HideOriginal()
     {
         if (!SameWindow || Hidden) throw new InvalidOperationException(Localization.Get("TargetChanged"));
-        var previous = NativeHelper.GetWindow(Original, NativeHelper.GW_HWNDPREV);
+        OverlayForm.FinishTransitions(Original);
         _overlay.StartPosition = FormStartPosition.Manual;
         _overlay.Bounds = _preview.Bounds;
         if (_preview.Minimized) _overlay.WindowState = FormWindowState.Minimized;
+        else if (NativeHelper.IsZoomed(Original))
+        {
+            var screen = Screen.FromRectangle(_preview.Bounds);
+            _overlay.SetMaximizedFrame(_preview.Bounds.Contains(screen.Bounds) ? screen.Bounds : screen.WorkingArea);
+        }
         _overlay.Show();
-        if (previous != 0 && !_preview.Minimized)
-            NativeHelper.SetWindowPos(_overlay.Handle, previous, 0, 0, 0, 0,
-                NativeHelper.SWP_NOMOVE | NativeHelper.SWP_NOSIZE | NativeHelper.SWP_NOACTIVATE);
+        if (!_preview.Minimized) NativeHelper.PlaceAbove(_overlay.Handle, Original);
         _hideRequested = true;
         if (!NativeHelper.ShowWindowAsync(Original, NativeHelper.SW_HIDE))
             throw new InvalidOperationException(Localization.Get("WindowError"));
@@ -148,6 +152,11 @@ internal sealed class WindowCover : IWindowCover
                 NativeHelper.SetWindowPos(Original, 0, _overlay.Left, _overlay.Top, 0, 0,
                     NativeHelper.SWP_NOSIZE | NativeHelper.SWP_NOZORDER | NativeHelper.SWP_NOACTIVATE | NativeHelper.SWP_ASYNCWINDOWPOS);
             if (activate) NativeHelper.SetForegroundWindow(Original);
+            if (!_preview.Minimized)
+            {
+                _overlay.FadeOrDispose(Original, _preview.Key.Pid);
+                return;
+            }
         }
         _overlay.Dispose();
     }

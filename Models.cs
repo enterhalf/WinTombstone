@@ -4,7 +4,7 @@ using System.Text.Json.Serialization;
 
 namespace WinTombstone;
 
-public sealed class AppSettings
+public sealed class AppSettings : Preferences
 {
     [JsonIgnore]
     public BindingList<TargetApp> Whitelist { get; } = [];
@@ -26,15 +26,6 @@ public sealed class AppSettings
         }
     }
 
-    public int HotkeyModifier { get; set; } = 2;
-    public int HotkeyKey { get; set; } = (int)Keys.Oemtilde;
-    public bool FreezeChildProcesses { get; set; } = true;
-    public bool BlurScreenshots { get; set; }
-    public bool EnableAnimations { get; set; } = true;
-    public string Language { get; set; } = "CN";
-    public List<string> Blacklist { get; set; } = [];
-    public Dictionary<string, List<string>> LinkedApps { get; set; } = new(StringComparer.OrdinalIgnoreCase);
-
     // 设置对话框使用独立副本，不克隆或替换正在绑定的白名单。
     public AppSettings CopyPreferences()
     {
@@ -43,26 +34,7 @@ public sealed class AppSettings
         return copy;
     }
 
-    public void ApplyPreferences(AppSettings source)
-    {
-        Language = source.Language == "EN" ? "EN" : "CN";
-        HotkeyModifier = source.HotkeyModifier is > 0 and <= 7 ? source.HotkeyModifier : 2;
-        HotkeyKey = source.HotkeyKey is > 0 and < 256 ? source.HotkeyKey : (int)Keys.Oemtilde;
-        FreezeChildProcesses = source.FreezeChildProcesses;
-        BlurScreenshots = source.BlurScreenshots;
-        EnableAnimations = source.EnableAnimations;
-        Blacklist = CleanNames(source.Blacklist);
-        var linked = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (name, apps) in source.LinkedApps ?? [])
-            if (!string.IsNullOrWhiteSpace(name)) linked[name] = CleanNames(apps);
-        LinkedApps = linked;
-    }
-
-    private static List<string> CleanNames(List<string>? names) => (names ?? [])
-        .Where(n => !string.IsNullOrWhiteSpace(n)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 }
-
-internal enum FreezeState { Running, Preparing, Manual, Automatic, RecoveryRequired }
 
 public sealed class TargetApp : INotifyPropertyChanged
 {

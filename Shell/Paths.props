@@ -1,0 +1,8 @@
+<Project>
+  <!-- 自包含版的 hostfxr.dll 不能残留在框架依赖版目录中，否则会误用本地 .NET。 -->
+  <PropertyGroup>
+    <ShellFlavor>framework</ShellFlavor>
+    <ShellFlavor Condition="'$(SelfContained)' == 'true'">self-contained</ShellFlavor>
+    <ShellOutput>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\obj\WinUI\$(Platform)\$(Configuration)\$(ShellFlavor)'))\</ShellOutput>
+  </PropertyGroup>
+</Project>

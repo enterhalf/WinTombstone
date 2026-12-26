@@ -8,6 +8,7 @@ namespace WinTombstone
         {
             if (disposing)
             {
+                StopTimer();
                 if (_targetApp != null) _targetApp.PropertyChanged -= TargetChanged;
                 if (components != null) components.Dispose();
                 if (_screenshot != null) _screenshot.Dispose();

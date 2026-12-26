@@ -32,6 +32,8 @@ internal sealed class FreezeRegistry(Func<ProcessTarget, IProcessJob> open) : ID
     // Job 无法直接从活进程分离，解冻后复用同一个 Job，避免每次都新建一层嵌套 Job。
     private readonly Dictionary<ProcessKey, Entry> _entries = [];
     private readonly Dictionary<TargetApp, HashSet<Entry>> _sessions = [];
+    public bool HasEntries => _entries.Count != 0;
+    public bool HasSessions => _sessions.Count != 0;
     public bool Contains(TargetApp app) => _sessions.ContainsKey(app);
     public bool Held(ProcessKey key) => _entries.TryGetValue(key, out var entry) && entry.Owners.Count > 0;
     public TargetApp? OwnerOf(ProcessKey key) => _entries.GetValueOrDefault(key)?.Owners.FirstOrDefault();

@@ -1,10 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
+  <Import Project="Shell\Paths.props" />
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net10.0-windows</TargetFramework>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
     <PlatformTarget>x64</PlatformTarget>
-    <DefaultItemExcludes>$(DefaultItemExcludes);tests\**;test_throttle\**</DefaultItemExcludes>
+    <DefaultItemExcludes>$(DefaultItemExcludes);Shell\**;tests\**;test_throttle\**</DefaultItemExcludes>
     <Nullable>enable</Nullable>
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -14,5 +15,19 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="WinTombstone.Checks" />
+    <ProjectReference Include="Shell\WinTombstone.Shell.csproj" ReferenceOutputAssembly="false" Private="false" />
   </ItemGroup>
+
+  <!-- WinUI 自带运行时，独立放置，常驻进程不加载 XAML 或 Windows App SDK。 -->
+  <Target Name="CopyShell" AfterTargets="Build" Condition="'$(DesignTimeBuild)' != 'true'">
+    <ItemGroup>
+      <ShellFiles Include="$(ShellOutput)**\*" />
+    </ItemGroup>
+    <Error Condition="'@(ShellFiles)' == ''" Text="WinUI build output missing." />
+    <Copy SourceFiles="@(ShellFiles)" DestinationFiles="@(ShellFiles->'$(TargetDir)Shell\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+  </Target>
+  <Target Name="PublishShell" AfterTargets="Publish">
+    <MSBuild Projects="Shell\WinTombstone.Shell.csproj" Targets="Publish"
+             Properties="Platform=$(Platform);Configuration=$(Configuration);RuntimeIdentifier=win-x64;SelfContained=$(SelfContained);PublishDir=$([System.IO.Path]::GetFullPath('$(PublishDir)'))\Shell\" />
+  </Target>
 </Project>
