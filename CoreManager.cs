@@ -126,8 +126,12 @@ internal sealed class CoreManager : IDisposable
             // 换序单独限时；所有窗口就位后再给动画 Tick 留出 2 秒兜底时间。
             long started = Stopwatch.GetTimestamp();
             bool placed = false;
-            while (!covers.TrueForAll(c => c.ReadyToHide))
+            while (true)
             {
+                // 各窗都要检查淡入是否超时，不能因第一扇窗的边光尚未结束就跳过其余窗口。
+                bool ready = true;
+                foreach (var cover in covers) ready &= cover.ReadyToHide;
+                if (ready) break;
                 if (!placed)
                 {
                     placed = true;
@@ -159,7 +163,7 @@ internal sealed class CoreManager : IDisposable
                 mouseCover?.CheckMouse(token);
             }
             token.ThrowIfCancellationRequested();
-            if (!covers.TrueForAll(c => c.SameHandle)) return false;
+            if (!covers.TrueForAll(c => c.CanCommit)) return false;
             if (automatic && !CanAutoFreeze(app, targets)) return false;
             _registry.Commit(app, automatic);
             committed = true;

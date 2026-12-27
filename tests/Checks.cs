@@ -390,9 +390,12 @@ internal static class Checks
         }
     }
 
-    private static bool OpaqueCover(nint handle) =>
+    // 直接读取 HWND 的真实透明度；缺少分层属性、穿透或不接收激活的窗体都不是可操作的预览。
+    private static int CoverAlpha(nint handle) =>
         (NativeHelper.GetWindowLong(handle, NativeHelper.GWL_EXSTYLE) & 0x08080020) == NativeHelper.WS_EX_LAYERED &&
-        NativeHelper.GetLayeredWindowAttributes(handle, out _, out byte alpha, out uint flags) && flags == 2 && alpha == 255;
+        NativeHelper.GetLayeredWindowAttributes(handle, out _, out byte alpha, out uint flags) && flags == 2 ? alpha : -1;
+
+    private static bool OpaqueCover(nint handle) => CoverAlpha(handle) == 255;
 
     private static bool CoversWindow(nint original, nint cover)
     {
@@ -501,7 +504,18 @@ internal static class Checks
         Check(cancelled.IsDisposed && !cancelled.IsAnimating, "uncommitted rollback cannot start a resume transition");
 
         // 复用自己的屏外测试窗作为原窗，仅检查交接，不创建或冻结 Job。
-        using var preview = new WindowPreview(NativeHelper.Inspect(Environment.ProcessId)!, overlay.Handle, overlay.Bounds, false, false);
+        var target = NativeHelper.Inspect(Environment.ProcessId)!;
+        using var missing = new WindowPreview(target, overlay.Handle, overlay.Bounds, false, true);
+        var fallback = new WindowCover(missing, app, new AppSettings { AlwaysAnimate = true }, () => { });
+        try
+        {
+            fallback.ShowPreview();
+            var placeholder = Application.OpenForms.OfType<OverlayForm>().Single(w => w != overlay);
+            Check(placeholder.PreviewSize == null && OpaqueCover(placeholder.Handle),
+                "a missing blurred capture uses an opaque placeholder, never a translucent one");
+        }
+        finally { fallback.Restore(false); }
+        using var preview = new WindowPreview(target, overlay.Handle, overlay.Bounds, false, false);
         var cover = new WindowCover(preview, app, new AppSettings { EnableAnimations = false }, () => { });
         try
         {
@@ -511,11 +525,18 @@ internal static class Checks
             await WaitUntil(() => cover.TryStartPreview() && cover.ReadyToHide, "the minimum static preview interval completed");
             cover.FinishPreview();
             Check(elapsed.ElapsedMilliseconds >= 500 && cover.CanHide, "static handoff waits at least half a second");
+            // 在最后一次检查前模拟透明度被重置，验证读取的是实际 HWND，而不是内部的进度值。
+            var surface = Application.OpenForms.OfType<OverlayForm>().Single(w => w != overlay).Handle;
+            Check(NativeHelper.SetOverlayAlpha(surface, 128) && !cover.CanHide && !cover.Hidden &&
+                NativeHelper.SetOverlayAlpha(surface, 255) && cover.CanHide, "a translucent surface cannot replace the original");
             cover.HideOriginal();
             await WaitUntil(() => cover.Hidden, "the offscreen test window received the hide request");
             Check(overlay.CoverReadyAtHide, "the static cover is already painted in place above the original at WM_SHOWWINDOW hide");
+            Check(cover.CanCommit && NativeHelper.SetOverlayAlpha(surface, 128) && !cover.CanCommit,
+                "a surface that lost opacity after hiding also blocks job suspension");
         }
         finally { cover.Restore(false); }
+        await WaitUntil(() => NativeHelper.IsWindowVisible(overlay.Handle), "a failed final opacity check can still restore the original");
     }
 
     private static void TestBadges()
@@ -965,11 +986,29 @@ internal static class Checks
                         !w.IsFading && w.IsAnimating == animated && CoversWindow(hwnd, w.Handle)),
                     "freeze prepares a cover without blocking the host");
                 var cover = Application.OpenForms.OfType<OverlayForm>().Single(w => !w.IsFading);
+                bool blending = animated && core.Settings.BlurScreenshots;
+                int alpha = CoverAlpha(cover.Handle);
                 Check(!request.IsCompleted && core.Busy && app.Busy && !app.IsFrozen && !cover.Committed &&
-                    cover.IsAnimating == animated && OpaqueCover(cover.Handle) && NativeHelper.IsWindowVisible(hwnd) &&
+                    cover.IsAnimating == animated && (blending ? alpha is > 0 and < 255 : alpha == 255) && NativeHelper.IsWindowVisible(hwnd) &&
                     CoversWindow(hwnd, cover.Handle),
-                    $"{(animated ? cover.AnimationStyle : "static")} cover precedes hiding and job suspension");
+                    $"{(animated ? cover.AnimationStyle : "static")} cover precedes hiding and job suspension (blur={core.Settings.BlurScreenshots}, alpha={alpha})");
                 return cover;
+            }
+            async Task CheckBlurEntry(OverlayForm cover, Task request)
+            {
+                var handle = cover.Handle;
+                int alpha = CoverAlpha(handle), steps = 0;
+                while (alpha < 255 && !request.IsCompleted)
+                {
+                    await Task.Delay(12);
+                    int next = CoverAlpha(handle);
+                    if (next < alpha || !NativeHelper.IsWindowVisible(hwnd) || !CoversWindow(hwnd, handle))
+                        throw new InvalidOperationException($"blur entry lost coverage or reversed ({alpha} -> {next})");
+                    if (next > alpha) steps++;
+                    alpha = next;
+                }
+                Check(steps >= 2 && alpha == 255 && cover.IsAnimating && !cover.Committed && !request.IsCompleted,
+                    $"{cover.AnimationStyle} blur reaches full opacity during entry, before the original is hidden ({steps} steps)");
             }
             Console.WriteLine($"Windows animations: {NativeHelper.ClientAnimationsEnabled()}, remote session: {SystemInformation.TerminalServerSession}");
             var pending = core.FreezeAsync(app, expected: target.Key);
@@ -1008,28 +1047,33 @@ internal static class Checks
             Check(!core.Busy && !app.IsFrozen && interrupted.IsDisposed && NativeHelper.IsWindowVisible(hwnd),
                 "returning to the app during auto-freeze cancels entry before hiding");
             foreground = Environment.ProcessId;
-            for (int i = 0; i < 4; i++)
+            foreach (var (style, animated, blur) in new[]
             {
-                bool animated = i is 0 or 2;
-                core.Settings.BlurScreenshots = i == 1;
+                (AnimationStyles.LightRealm, true, false), (AnimationStyles.Frost, false, true),
+                (AnimationStyles.Frost, true, false), (AnimationStyles.Frost, false, false),
+                (AnimationStyles.LightRealm, true, true), (AnimationStyles.Frost, true, true)
+            })
+            {
+                core.Settings.BlurScreenshots = blur;
                 core.Settings.EnableAnimations = core.Settings.AlwaysAnimate = animated;
-                core.Settings.AnimationStyle = i == 0 ? AnimationStyles.LightRealm : AnimationStyles.Frost;
+                core.Settings.AnimationStyle = style;
                 FormStyle.RefreshMotion(core.Settings);
                 var started = Stopwatch.StartNew();
                 var freezing = core.FreezeAsync(app, expected: target.Key);
                 var overlay = await DuringEntry(freezing, animated);
                 nint handle = overlay.Handle;
                 var earlier = File.GetLastWriteTimeUtc(beat);
+                if (animated && blur) await CheckBlurEntry(overlay, freezing);
                 await WaitUntil(() => File.GetLastWriteTimeUtc(beat) > earlier, "the probe heartbeat continues under the cover");
                 Check(!freezing.IsCompleted && NativeHelper.IsWindowVisible(hwnd), "the running original remains visible during entry");
                 Check(await freezing && !NativeHelper.IsWindowVisible(hwnd), "native freeze and hide");
-                Check(started.ElapsedMilliseconds >= 500 && overlay.Committed && !overlay.IsAnimating && overlay.Handle == handle &&
+                Check(started.ElapsedMilliseconds >= 500 && overlay.Committed && !overlay.IsAnimating && overlay.Handle == handle && OpaqueCover(handle) &&
                     overlay.MotionEnabled == FormStyle.AllowMotion(core.Settings) && overlay.AnimationStyle == core.Settings.AnimationStyle,
                     $"entry finishes before commit without replay ({(animated ? overlay.AnimationStyle : "static")}, {started.ElapsedMilliseconds} ms)");
                 var size = overlay.ClientSize;
-                var expectedSize = i == 1 ? new Size((size.Width + 3) / 4, (size.Height + 3) / 4) : size;
+                var expectedSize = blur ? new Size((size.Width + 3) / 4, (size.Height + 3) / 4) : size;
                 Check(overlay.PreviewSize == expectedSize, $"live overlay retains expected bitmap dimensions: {expectedSize}");
-                Check(!overlay.IdentityBounds.IsEmpty && overlay.TopIdentityBounds.IsEmpty == (i != 1),
+                Check(!overlay.IdentityBounds.IsEmpty && overlay.TopIdentityBounds.IsEmpty == !blur,
                     "live cover identifies the app at bottom right and only repeats it on blurred previews");
                 foreground = child.Id;
                 time += 3000;
@@ -1043,14 +1087,14 @@ internal static class Checks
                 File.Delete(shown); // 探针已冻结，不会读到上一轮显示记录。
                 var targetPoint = TestOverlay.Drag(overlay);
                 Check(app.IsFrozen && !NativeHelper.IsWindowVisible(hwnd), "dragging leaves the original hidden and frozen");
-                if (i == 1)
+                if (!animated && blur)
                 {
                     overlay.Close();
                     await WaitUntil(() => !app.IsFrozen, "closing a cover requests resume");
                 }
                 else
                 {
-                    if (i == 3)
+                    if (!animated)
                     {
                         core.Settings.EnableAnimations = core.Settings.AlwaysAnimate = true;
                         FormStyle.RefreshMotion(core.Settings);
@@ -1156,6 +1200,7 @@ internal static class Checks
                 using (var ui = await OpenShell(tray))
                 {
                     core.Settings.EnableAnimations = core.Settings.AlwaysAnimate = true;
+                    core.Settings.BlurScreenshots = true;
                     core.Settings.AnimationStyle = AnimationStyles.LightRealm;
                     var started = Stopwatch.StartNew();
                     var request = tray.HandleCommand(new(ShellAction.Freeze, app.ExePath));
@@ -1163,8 +1208,8 @@ internal static class Checks
                     var state = tray.Snapshot();
                     state.Options.EnableAnimations = false;
                     await tray.HandleCommand(new(ShellAction.Save, Options: state.Options, PreferenceRevision: state.PreferenceRevision + 1));
-                    Check(!cover.IsAnimating && !request.IsCompleted && NativeHelper.IsWindowVisible(hwnd),
-                        "disabling motion during entry stops playback but retains the static hold");
+                    Check(!cover.IsAnimating && OpaqueCover(cover.Handle) && !request.IsCompleted && NativeHelper.IsWindowVisible(hwnd),
+                        "disabling motion during blur entry makes the cover opaque and retains the static hold");
                     await request;
                     state = tray.Snapshot();
                     Check(started.ElapsedMilliseconds >= 500 && state.Apps.Single().Frozen && !NativeHelper.IsWindowVisible(hwnd),

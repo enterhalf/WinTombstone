@@ -55,6 +55,19 @@ namespace WinTombstone
         internal static extern bool GetLayeredWindowAttributes(nint hwnd, out uint key, out byte alpha, out uint flags);
 
         [DllImport("user32.dll")]
+        private static extern bool SetLayeredWindowAttributes(nint hwnd, uint key, byte alpha, uint flags);
+
+        private const uint LWA_ALPHA = 0x2;
+
+        // 只改现有分层表面的整体 alpha，不切换窗口样式或启用透明色键。
+        internal static bool SetOverlayAlpha(nint window, byte alpha) =>
+            SetLayeredWindowAttributes(window, 0, alpha, LWA_ALPHA);
+
+        internal static bool HasOverlayAlpha(nint window, byte expected) =>
+            (GetWindowLong(window, GWL_EXSTYLE) & (WS_EX_LAYERED | OverlayFadeStyles)) == WS_EX_LAYERED &&
+            GetLayeredWindowAttributes(window, out _, out byte alpha, out uint flags) && flags == LWA_ALPHA && alpha == expected;
+
+        [DllImport("user32.dll")]
         internal static extern bool IsZoomed(nint hwnd);
 
         internal const int OverlayFadeStyles = 0x20 | 0x08000000; // WS_EX_TRANSPARENT | WS_EX_NOACTIVATE

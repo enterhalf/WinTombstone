@@ -12,6 +12,10 @@ public partial class OverlayForm
     private long _started;
     private int _durationMs;
     private bool _entryStarted;
+    private const int BlurEntryMs = 330;
+    private nint _entryHandle;
+    private byte _entryAlpha = 255;
+    private long _opaqueAt;
     private float _rimProgress = 1;
     private float _lastRealmProgress;
     private float _lastFrostProgress = 1;
@@ -36,7 +40,7 @@ public partial class OverlayForm
             if (!animate) Dispose();
             return; // 解冻沿用开始消散时的材质。
         }
-        if (IsAnimating && (!animate || settings.AnimationStyle != AnimationStyle)) FinishTransition();
+        if (TransitionPending && (!animate || settings.AnimationStyle != AnimationStyle)) FinishTransition();
         AnimationStyle = settings.AnimationStyle;
         MotionEnabled = animate;
         _motionSuppressed = settings.EnableAnimations && !animate;
@@ -46,8 +50,54 @@ public partial class OverlayForm
     private int RimDepth(Rectangle frame) => AnimationStyle == AnimationStyles.LightRealm
         ? RadiantRim.Depth(frame, DeviceDpi) : FrostRim.Depth(frame, DeviceDpi);
 
-    private bool CanAnimate => MotionEnabled && Visible && WindowState == FormWindowState.Normal &&
+    private bool CanPlayRim => MotionEnabled && WindowState == FormWindowState.Normal &&
         RimDepth(Frame) > FrostRim.Stroke(Frame, DeviceDpi);
+    private bool CanAnimate => Visible && CanPlayRim;
+
+    // 等待换序时已经调低 alpha，但尚未启动入场计时器。
+    private bool IsBlending => _entryAlpha < 255;
+    private bool TransitionPending => IsAnimating || IsBlending;
+    private bool SameSurface => IsHandleCreated && (_entryHandle == 0 || Handle == _entryHandle);
+    internal bool IsOpaqueCover => SameSurface && !IsBlending && NativeHelper.HasOverlayAlpha(Handle, 255);
+
+    internal void PrepareBlurEntrance()
+    {
+        if (!_blurred || _screenshot == null || Visible || _entryStarted) return;
+        // 取回 Handle 时 BindMotion 和 WinForms 自身的分层初始化都已完成，窗口尚未显示。
+        nint window = Handle;
+        if (!CanPlayRim) return;
+        // 保留非零 alpha 接收输入。原窗仍在下面，直接用它作清晰底图。
+        if (NativeHelper.SetOverlayAlpha(window, 1) && NativeHelper.HasOverlayAlpha(window, 1))
+        {
+            _entryHandle = window;
+            _entryAlpha = 1;
+        }
+        else if (!NativeHelper.HasOverlayAlpha(window, 255))
+            throw new InvalidOperationException(Localization.Get("WindowError"));
+    }
+
+    private void AdvanceBlur(byte alpha)
+    {
+        if (alpha <= _entryAlpha || !SameSurface) return;
+        // 重建的句柄不沿用旧进度；若系统已恢复不透明或中间帧失败，直接尝试收尾。
+        if (alpha < 255 && NativeHelper.HasOverlayAlpha(Handle, _entryAlpha) && NativeHelper.SetOverlayAlpha(Handle, alpha))
+        {
+            _entryAlpha = alpha;
+            return;
+        }
+        if (NativeHelper.SetOverlayAlpha(Handle, 255) && NativeHelper.HasOverlayAlpha(Handle, 255))
+        {
+            _entryAlpha = 255;
+            _opaqueAt = Stopwatch.GetTimestamp();
+        }
+    }
+
+    internal bool CheckEntrance()
+    {
+        // 复用宿主轮询补偿迟到的 WM_TIMER。余量从实际写入并读回 255 算起，与边光并行。
+        if (IsBlending && (!IsAnimating || Environment.TickCount64 - _started >= BlurEntryMs)) AdvanceBlur(255);
+        return !TransitionPending && (_opaqueAt == 0 || Stopwatch.GetElapsedTime(_opaqueAt) >= TimeSpan.FromMilliseconds(75));
+    }
 
     private void DrawRim(Graphics g, Rectangle frame, float progress)
     {
@@ -88,7 +138,7 @@ public partial class OverlayForm
         _entryStarted = true;
         try
         {
-            if (!CanAnimate) return;
+            if (!CanAnimate) { AdvanceBlur(255); return; }
             StartTimer();
             InvalidateRim();
         }
@@ -98,7 +148,7 @@ public partial class OverlayForm
     internal void FinishEntrance()
     {
         // 正常结束时计时器已释放。若 Tick 丢失，超时后也收至静态末帧。
-        if (IsAnimating) FinishTransition();
+        if (TransitionPending) FinishTransition();
         Update(); // 同步提交结束或切换设置留下的待绘区域，不强制重画整窗。
     }
 
@@ -171,6 +221,7 @@ public partial class OverlayForm
                 // 冰蓝不需要重绘，光界力只更新边缘。
                 if (AnimationStyle == AnimationStyles.Frost) return;
             }
+            else if (IsBlending) AdvanceBlur((byte)(1 + 254 * FrostRim.Smooth((float)elapsed / BlurEntryMs)));
             InvalidateRim();
         }
         catch (Exception ex) { Trace.TraceWarning(ex.Message); FinishTransition(); }
@@ -186,6 +237,7 @@ public partial class OverlayForm
     private void FinishTransition()
     {
         if (IsFading) { Dispose(); return; }
+        AdvanceBlur(255);
         StopTimer();
         _rimProgress = 1;
         InvalidateRim();
@@ -195,7 +247,7 @@ public partial class OverlayForm
     internal static void FinishTransitions(nint original = 0)
     {
         foreach (var window in Application.OpenForms.OfType<OverlayForm>().ToArray())
-            if (window.IsAnimating && (original == 0 || window._resumedWindow == original))
+            if (window.TransitionPending && (original == 0 || window._resumedWindow == original))
                 window.FinishTransition();
     }
 

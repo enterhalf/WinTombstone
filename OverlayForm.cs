@@ -47,7 +47,7 @@ namespace WinTombstone
             string? windowExePath = null)
         {
             InitializeComponent();
-            // 由 WinForms 在每次创建句柄时准备分层表面，默认完全不透明、正常接收输入。
+            // 默认不透明、正常接收输入。模糊入场只在显示前调低同一分层表面的 alpha。
             // 即使冻结时关闭了动效，之后开启也不必在可见窗口上临时切换分层。
             AllowTransparency = true;
             _targetApp = app;

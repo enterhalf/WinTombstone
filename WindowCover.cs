@@ -127,7 +127,9 @@ internal sealed class WindowCover : IWindowCover
     private long _shownAt;
     private bool _hideRequested;
     private nint Original => _preview.Handle;
-    internal bool SameHandle => NativeHelper.GetWindowThreadProcessId(Original, out uint pid) != 0 && pid == _preview.Key.Pid;
+    private bool SameHandle => NativeHelper.GetWindowThreadProcessId(Original, out uint pid) != 0 && pid == _preview.Key.Pid;
+    // 异步隐藏到 Job 提交之间仍可能换句柄。最后复核遮罩，但回滚显示原窗不能依赖遮罩有效。
+    internal bool CanCommit => _hideRequested && SameHandle && _overlay.Visible && _overlay.IsOpaqueCover;
     private bool SameWindow
     {
         get
@@ -139,8 +141,8 @@ internal sealed class WindowCover : IWindowCover
     }
     public bool Hidden => !NativeHelper.IsWindowVisible(Original);
 
-    // 以各自的完整首帧为起点。静态也至少展示 500ms；正常动画与下限重叠，不串行累加。
-    internal bool ReadyToHide => _preview.Minimized || (_shownAt != 0 && !_overlay.IsAnimating &&
+    // 首帧和层序都确认后才计时。500ms 下限、边光和全不透明余量并行等待。
+    internal bool ReadyToHide => _preview.Minimized || (_shownAt != 0 && _overlay.CheckEntrance() &&
         Stopwatch.GetElapsedTime(_shownAt) >= TimeSpan.FromMilliseconds(500));
 
     private bool MatchesPreview()
@@ -176,6 +178,7 @@ internal sealed class WindowCover : IWindowCover
             var screen = Screen.FromRectangle(_preview.Bounds);
             _overlay.SetMaximizedFrame(_preview.Bounds.Contains(screen.Bounds) ? screen.Bounds : screen.WorkingArea);
         }
+        if (!_preview.Minimized) _overlay.PrepareBlurEntrance();
         _overlay.Show();
         if (_preview.Minimized)
         {
@@ -232,13 +235,15 @@ internal sealed class WindowCover : IWindowCover
         if (!_preview.Minimized) _overlay.FinishEntrance();
     }
 
-    // 等待时应用仍在运行，可能关闭、最小化或挪动。整批复核通过之前不能隐藏任何原窗。
-    internal bool CanHide => ReadyToHide && SameWindow && MatchesPreview() &&
+    private bool CoverReady => _overlay.IsOpaqueCover &&
         (_preview.Minimized ? _overlay.Visible && _overlay.WindowState == FormWindowState.Minimized : Covering);
+
+    // 等待时应用仍在运行，可能关闭、最小化或挪动。整批复核通过之前不能隐藏任何原窗。
+    internal bool CanHide => ReadyToHide && SameWindow && MatchesPreview() && CoverReady;
 
     public void HideOriginal()
     {
-        if (!ReadyToHide || !SameHandle || (!_preview.Minimized && !Covering))
+        if (!ReadyToHide || !SameHandle || !CoverReady)
             throw new InvalidOperationException(Localization.Get("TargetChanged"));
         _hideRequested = true;
         if (!NativeHelper.ShowWindowAsync(Original, NativeHelper.SW_HIDE))
