@@ -48,6 +48,7 @@ internal static class Checks
                 TestFreezeMouse();
                 Trace.Listeners.Add(new TextWriterTraceListener(Console.Error)); Trace.AutoFlush = true;
                 await TestHost();
+                await TestDelayedFade();
                 if (args.Contains("--render")) await Render();
                 if (args.Contains("--shell")) await ShellLifecycle();
                 if (args.Contains("--native")) await NativeCycle(args.Contains("--shell"));
@@ -407,10 +408,14 @@ internal static class Checks
         }
     }
 
-    // 直接读取 HWND 的真实透明度；缺少分层属性、穿透或不接收激活的窗体都不是可操作的预览。
-    private static int CoverAlpha(nint handle) =>
-        (NativeHelper.GetWindowLong(handle, NativeHelper.GWL_EXSTYLE) & 0x08080020) == NativeHelper.WS_EX_LAYERED &&
-        NativeHelper.GetLayeredWindowAttributes(handle, out _, out byte alpha, out uint flags) && flags == 2 ? alpha : -1;
+    // 读取 HWND 的实际 alpha，同时检查预览可操作、淡出穿透且不接收激活。
+    private static int CoverAlpha(nint handle, bool fading = false)
+    {
+        const int mask = NativeHelper.WS_EX_LAYERED | NativeHelper.OverlayFadeStyles;
+        int expected = fading ? mask : NativeHelper.WS_EX_LAYERED;
+        return (NativeHelper.GetWindowLong(handle, NativeHelper.GWL_EXSTYLE) & mask) == expected &&
+            NativeHelper.GetLayeredWindowAttributes(handle, out _, out byte alpha, out uint flags) && flags == 2 ? alpha : -1;
+    }
 
     private static bool OpaqueCover(nint handle) => CoverAlpha(handle) == 255;
 
@@ -554,6 +559,63 @@ internal static class Checks
         }
         finally { cover.Restore(false); }
         await WaitUntil(() => NativeHelper.IsWindowVisible(overlay.Handle), "a failed final opacity check can still restore the original");
+    }
+
+    private static async Task TestDelayedFade()
+    {
+        // 原窗使用独立的屏外 HWND，刻意推迟 Show，期间托盘消息循环和淡出计时器仍在运行。
+        using var original = new BackgroundAnchor
+        {
+            StartPosition = FormStartPosition.Manual, ShowInTaskbar = false, Bounds = new(-10000, -10000, 360, 240)
+        };
+        OverlayForm Release(string style)
+        {
+            var app = App(A);
+            var cover = new TestOverlay(app, () => { })
+            {
+                ShowInTaskbar = false, Bounds = original.Bounds, AnimationStyle = style
+            };
+            cover.Show();
+            app.State = FreezeState.Manual; // 静态提交，随后开启动效，不用等待一次完整入场。
+            cover.MotionEnabled = true;
+            cover.Refresh();
+            cover.FadeOrDispose(original.Handle, Environment.ProcessId);
+            return cover;
+        }
+
+        foreach (var style in Styles)
+        {
+            using var cover = Release(style);
+            nint handle = cover.Handle;
+            await Task.Delay(150);
+            int alpha = CoverAlpha(handle, fading: true);
+            Check(!cover.OriginalShown && cover.IsAnimating && alpha == 255,
+                $"{style} stays opaque and click-through while the original is still hidden");
+
+            int duration = style == AnimationStyles.Frost ? 330 : 480;
+            var visible = Stopwatch.StartNew();
+            original.Show();
+            int changes = 0;
+            while (!cover.IsDisposed && visible.ElapsedMilliseconds < 2000)
+            {
+                int next = CoverAlpha(handle, fading: true);
+                if (next < 0 || next > alpha || (next < 255 && !cover.OriginalShown))
+                    throw new InvalidOperationException($"{style} fade lost its surface or reversed ({alpha} -> {next})");
+                // S 曲线前四分之一仍有约 84% 不透明度，不能在原窗刚显示时就跳至半透明。
+                if (visible.ElapsedMilliseconds < duration / 4 && next < 200)
+                    throw new InvalidOperationException($"{style} skipped the start of its fade ({next})");
+                if (next < alpha) changes++;
+                alpha = next;
+                await Task.Delay(12);
+            }
+            Check(cover.IsDisposed && !cover.IsAnimating && !cover.HasRenderCache && changes >= 3 &&
+                visible.ElapsedMilliseconds >= duration, $"{style} gets the full {duration} ms fade after visibility ({changes} alpha steps)");
+            original.Hide();
+        }
+
+        using var absent = Release(AnimationStyles.LightRealm);
+        await WaitUntil(() => absent.IsDisposed && !absent.IsAnimating && !absent.OriginalShown,
+            "an original that never becomes visible cannot keep the fade timer or cover alive");
     }
 
     private static void TestBadges()

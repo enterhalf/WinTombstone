@@ -46,15 +46,15 @@ internal static class FrostRim
 
     // 冰蓝复用单张纹理；光界力铺到可见框外沿，每边单独取样，四角按对角线划分。
     internal static void DrawStrip(Graphics g, Rectangle frame, int height, Bitmap strip,
-        Action<int, int>? prepareEdge = null)
+        Action<int, int>? prepareEdge = null, bool preScaled = false)
     {
         var state = g.Save();
         try
         {
             g.PixelOffsetMode = PixelOffsetMode.Half;
-            g.InterpolationMode = InterpolationMode.Bilinear;
-            using var edges = new ImageAttributes();
-            edges.SetWrapMode(WrapMode.TileFlipXY);
+            g.InterpolationMode = preScaled ? InterpolationMode.NearestNeighbor : InterpolationMode.Bilinear;
+            using var edges = preScaled ? null : new ImageAttributes();
+            edges?.SetWrapMode(WrapMode.TileFlipXY);
             g.TranslateTransform(frame.Left, frame.Top);
             for (int i = 0; i < 4; i++)
             {
@@ -69,7 +69,10 @@ internal static class FrostRim
                     clip.AddPolygon(points);
                     g.SetClip(clip, CombineMode.Intersect);
                 }
-                g.DrawImage(strip, new Rectangle(0, 0, width, height), 0, 0, strip.Width, strip.Height, GraphicsUnit.Pixel, edges);
+                var bounds = new Rectangle(0, 0, width, height);
+                // 预缩放后只取当前边已写入的矩形，旋转时不再二次采样。
+                if (preScaled) g.DrawImage(strip, bounds, bounds, GraphicsUnit.Pixel);
+                else g.DrawImage(strip, bounds, 0, 0, strip.Width, strip.Height, GraphicsUnit.Pixel, edges);
                 if (sector != null) g.Restore(sector);
                 g.TranslateTransform(width, 0);
                 g.RotateTransform(90);

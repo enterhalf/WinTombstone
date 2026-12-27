@@ -1,21 +1,42 @@
 using System.Buffers;
 using System.Drawing.Imaging;
 using System.Numerics;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using static WinTombstone.FrostRim;
 
 namespace WinTombstone;
 
-// 同一个 120 KiB 的预乘窄条依次合成四边；不保留上一帧，也不从已绘制角标的画面取色。
+// 同一张预乘窄条依次合成四边；不保留上一帧，也不从已绘制角标的画面取色。
 internal sealed class RadiantRim : IDisposable
 {
     private const int Samples = 640, Rows = 48;
-    private readonly Bitmap _strip = new(Samples, Rows, PixelFormat.Format32bppPArgb);
+    private Bitmap? _strip;
+    private Size _target;
+    private bool _preScaled;
     private EdgeSamples? _source;
 
     internal static int Depth(Rectangle frame, int dpi) =>
         Math.Min((int)Math.Round(64 * dpi / 96d), Math.Min(frame.Width, frame.Height) / 6);
 
-    public void Dispose() => _strip.Dispose();
+    public void Dispose() => _strip?.Dispose();
+
+    private Bitmap GetStrip(int width, int depth)
+    {
+        var size = new Size(width, depth);
+        if (_strip != null && _target == size) return _strip;
+        _strip?.Dispose();
+        _strip = null;
+        _target = size;
+        // 小窗沿深度缩小时保留原 GDI+ 采样。预缩放位图按最长边复用，最多 2 MiB。
+        _preScaled = depth >= Rows && width <= 8192 && (long)width * depth <= 512 * 1024;
+        if (_preScaled)
+        {
+            try { return _strip = new Bitmap(width, depth, PixelFormat.Format32bppPArgb); }
+            catch (Exception ex) when (ex is OutOfMemoryException or ExternalException) { _preScaled = false; }
+        }
+        return _strip = new Bitmap(Samples, Rows, PixelFormat.Format32bppPArgb);
+    }
 
     internal void Draw(Graphics g, Rectangle frame, int depth, Bitmap? image, Rectangle client, float entry, float exit)
     {
@@ -26,16 +47,66 @@ internal sealed class RadiantRim : IDisposable
         if (image != null && (_source == null || !_source.Matches(image, client, frame, depth)))
             _source = new EdgeSamples(image, client, frame, depth);
 
-        var pixels = ArrayPool<int>.Shared.Rent(Samples * Rows);
+        int longest = Math.Max(frame.Width, frame.Height);
+        var strip = GetStrip(longest, depth);
+        // 复用原池化数组的尾部暂存一行输出，不另租整张目标纹理。
+        var pixels = ArrayPool<int>.Shared.Rent(Samples * Rows + (_preScaled ? longest : 0));
         try
         {
-            DrawStrip(g, frame, depth, _strip, (edge, width) =>
+            DrawStrip(g, frame, depth, strip, (edge, width) =>
             {
                 LightRealm(pixels, _source, edge, width, depth, phase, opening);
-                Upload(_strip, pixels);
-            });
+                if (_preScaled) UploadBilinear(strip, pixels, width, depth);
+                else Upload(strip, pixels);
+            }, _preScaled);
         }
         finally { ArrayPool<int>.Shared.Return(pixels); }
+    }
+
+    private static void UploadBilinear(Bitmap strip, int[] pixels, int width, int depth)
+    {
+        // 像素中心对齐，两端夹紧（与 TileFlipXY 的相邻样本一致）。
+        static (int Index, float Weight) Tap(int i, float step, int count)
+        {
+            float p = Math.Clamp((i + .5f) * step - .5f, 0, count - 1);
+            int first = Math.Min(float.ConvertToIntegerNative<int>(p), count - 2);
+            return (first, p - first);
+        }
+
+        static Vector128<float> Channels(int pixel)
+        {
+            var bytes = Vector128.CreateScalar(pixel).AsByte();
+            return Vector128.ConvertToSingle(Vector128.WidenLower(Vector128.WidenLower(bytes)).AsInt32());
+        }
+
+        // 先纵向混合到一行，再沿边插值。四个预乘通道一起算，只在写回时舍入一次。
+        Span<Vector128<float>> row = stackalloc Vector128<float>[Samples];
+        float dx = (float)Samples / width, dy = (float)Rows / depth;
+        var data = strip.LockBits(new(0, 0, width, depth), ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
+        try
+        {
+            for (int y = 0; y < depth; y++)
+            {
+                var (top, fy) = Tap(y, dy, Rows);
+                for (int i = 0; i < Samples; i++)
+                {
+                    int index = top * Samples + i;
+                    var a = Channels(pixels[index]);
+                    row[i] = a + (Channels(pixels[index + Samples]) - a) * fy;
+                }
+                for (int x = 0; x < width; x++)
+                {
+                    var (left, fx) = Tap(x, dx, Samples);
+                    var a = row[left];
+                    var color = a + (row[left + 1] - a) * fx;
+                    var values = Vector128.ConvertToInt32Native(color + Vector128.Create(.5f));
+                    var words = Vector128.Narrow(values, values);
+                    pixels[Samples * Rows + x] = Vector128.Narrow(words, words).AsInt32().ToScalar();
+                }
+                Marshal.Copy(pixels, Samples * Rows, data.Scan0 + y * data.Stride, width);
+            }
+        }
+        finally { strip.UnlockBits(data); }
     }
 
     private static float Beam(float x) => 1 / (1 + x * x);

@@ -13,6 +13,7 @@ public partial class OverlayForm
     private int _durationMs;
     private bool _entryStarted;
     private const int BlurEntryMs = 330;
+    private const int ShowTimeoutMs = 600;
     private nint _entryHandle;
     private byte _entryAlpha = 255;
     private long _opaqueAt;
@@ -27,6 +28,7 @@ public partial class OverlayForm
     internal bool IsAnimating => _motionTimer != null;
     internal bool IsFading => _resumedWindow != 0;
     internal bool CanFade => Committed && IsHandleCreated && CanAnimate;
+    private double ElapsedMs => Stopwatch.GetElapsedTime(_started).TotalMilliseconds;
     private bool SameOriginal => NativeHelper.GetWindowThreadProcessId(_resumedWindow, out uint pid) != 0 && pid == _resumedPid;
 
     // 系统禁动或动效中止时保留静态折射；用户选「关闭」才退回普通蓝边。
@@ -95,7 +97,7 @@ public partial class OverlayForm
     internal bool CheckEntrance()
     {
         // 复用宿主轮询补偿迟到的 WM_TIMER。余量从实际写入并读回 255 算起，与边光并行。
-        if (IsBlending && (!IsAnimating || Environment.TickCount64 - _started >= BlurEntryMs)) AdvanceBlur(255);
+        if (IsBlending && (!IsAnimating || ElapsedMs >= BlurEntryMs)) AdvanceBlur(255);
         return !TransitionPending && (_opaqueAt == 0 || Stopwatch.GetElapsedTime(_opaqueAt) >= TimeSpan.FromMilliseconds(75));
     }
 
@@ -166,6 +168,7 @@ public partial class OverlayForm
                 _resumedPid = pid;
                 _activateOnFinish = activate;
                 StartTimer();
+                CheckResumedWindow(); // 原窗可能已经显示，首个 Tick 即可推进淡出。
                 return;
             }
         }
@@ -173,18 +176,31 @@ public partial class OverlayForm
         Dispose();
     }
 
+    private void CheckResumedWindow()
+    {
+        if (!SameOriginal) { Dispose(); return; }
+        // 先查可见性再判超时。即使 Tick 迟到，也从确认可见的这一帧才起算淡出。
+        if (NativeHelper.IsWindowVisible(_resumedWindow))
+        {
+            OriginalShown = true;
+            _started = Stopwatch.GetTimestamp();
+        }
+        else if (ElapsedMs >= ShowTimeoutMs)
+            Dispose(); // 保持 OriginalShown 为 false，由 WindowCover.EnsureShown 补发显示请求。
+    }
+
     private void StartTimer()
     {
         // 入场和解冻各自按实际经过时间推进，不保留空闲计时器。
         _durationMs = AnimationStyle switch
         {
-            AnimationStyles.Frost => IsFading ? 220 : 560,
-            _ => IsFading ? 320 : 1260
+            AnimationStyles.Frost => IsFading ? 330 : 560,
+            _ => IsFading ? 480 : 1260
         };
         _rimProgress = 0;
-        _started = Environment.TickCount64;
+        _started = Stopwatch.GetTimestamp();
         if (_motionTimer != null) return;
-        _motionTimer = new() { Interval = 16 };
+        _motionTimer = new() { Interval = 15 };
         _motionTimer.Tick += Advance;
         _motionTimer.Start();
     }
@@ -194,34 +210,36 @@ public partial class OverlayForm
         if (sender != _motionTimer || IsDisposed) return;
         try
         {
-            long elapsed = Environment.TickCount64 - _started;
-            if (!MotionEnabled || !Visible || WindowState != FormWindowState.Normal || elapsed >= _durationMs)
+            if (!MotionEnabled || !Visible || WindowState != FormWindowState.Normal)
             {
-                // 提前激活会让原窗越过墓碑。仅在自然结束且用户没有切到别处时交接前台。
-                if (elapsed >= _durationMs && _activateOnFinish && SameOriginal && NativeHelper.IsWindowVisible(_resumedWindow) &&
-                    IsHandleCreated && NativeHelper.GetForegroundWindow() == Handle)
-                    NativeHelper.SetForegroundWindow(_resumedWindow);
                 FinishTransition();
                 return;
             }
             if (IsFading && !OriginalShown)
             {
-                // 异步请求尚未执行时保持原画面，不移动墓碑，也不阻塞目标程序。
-                if (!SameOriginal) { Dispose(); return; }
-                if (!NativeHelper.IsWindowVisible(_resumedWindow)) return;
-                OriginalShown = true;
+                CheckResumedWindow();
+                return;
             }
-            // 复用入场计时器时可能立即收到旧 Tick。不要把 Opacity 写回 1，让 WinForms 退出分层。
-            if (IsFading && elapsed <= 0) return;
-            _rimProgress = (float)elapsed / _durationMs;
+            double elapsed = ElapsedMs;
+            if (elapsed >= _durationMs)
+            {
+                // 提前激活会让原窗越过墓碑。仅在自然结束且用户没有切到别处时交接前台。
+                if (_activateOnFinish && SameOriginal && NativeHelper.IsWindowVisible(_resumedWindow) &&
+                    IsHandleCreated && NativeHelper.GetForegroundWindow() == Handle)
+                    NativeHelper.SetForegroundWindow(_resumedWindow);
+                FinishTransition();
+                return;
+            }
+            _rimProgress = (float)(elapsed / _durationMs);
             if (IsFading)
             {
-                double remaining = 1 - _rimProgress;
-                Opacity = remaining * remaining;
+                byte alpha = (byte)MathF.Round(255 * (1 - FrostRim.Smooth(_rimProgress)));
+                if (alpha == 255) return; // 复用计时器时可能立即收到上一阶段的 Tick。
+                if (!IsHandleCreated || !NativeHelper.SetOverlayAlpha(Handle, alpha)) { Dispose(); return; }
                 // 冰蓝不需要重绘，光界力只更新边缘。
                 if (AnimationStyle == AnimationStyles.Frost) return;
             }
-            else if (IsBlending) AdvanceBlur((byte)(1 + 254 * FrostRim.Smooth((float)elapsed / BlurEntryMs)));
+            else if (IsBlending) AdvanceBlur((byte)(1 + 254 * FrostRim.Smooth((float)(elapsed / BlurEntryMs))));
             InvalidateRim();
         }
         catch (Exception ex) { Trace.TraceWarning(ex.Message); FinishTransition(); }
