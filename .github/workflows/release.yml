@@ -1,0 +1,62 @@
+name: Release
+
+on:
+  push:
+    tags: ['**']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # 保留附注标签，作为 Release 正文
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Build and verify portable archives and installers
+        id: package
+        shell: pwsh
+        run: ./packaging/Build-Release.ps1 -Tag $env:GITHUB_REF_NAME
+
+      - name: Test installation and removal on the disposable runner
+        shell: pwsh
+        env:
+          ASSETS: ${{ steps.package.outputs.assets }}
+        run: |
+          foreach ($flavor in 'Lite', 'Full') {
+            $dir = Join-Path $env:RUNNER_TEMP "Install-$flavor"
+            $setup = Join-Path $env:ASSETS "WinTombstone-win-x64-Setup-$flavor.exe"
+            $options = '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
+            $install = Start-Process $setup -ArgumentList ($options + "/DIR=`"$dir`"") -PassThru -Wait -WindowStyle Hidden
+            if ($install.ExitCode -ne 0) { throw "Installation failed: $flavor" }
+            foreach ($file in 'WinTombstone.exe', 'Shell\WinTombstone.Shell.exe', 'Shell\MainWindow.xbf') {
+              if (!(Test-Path -LiteralPath "$dir\$file")) { throw "Missing installed file: $file" }
+            }
+            '{}' | Set-Content -LiteralPath "$dir\settings.json"
+            $uninstall = Start-Process "$dir\unins000.exe" -ArgumentList $options -PassThru -Wait -WindowStyle Hidden
+            if ($uninstall.ExitCode -ne 0 -or (Test-Path "$dir\WinTombstone.exe") -or !(Test-Path "$dir\settings.json")) {
+              throw "Uninstall failed or removed settings: $flavor"
+            }
+          }
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSETS: ${{ steps.package.outputs.assets }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $files = (Get-ChildItem -LiteralPath $env:ASSETS -File).FullName
+          if ($files.Count -ne 5) { throw 'Expected four packages and SHA256SUMS.txt' }
+          $flags = @()
+          if ($tag -match '^v?\d+(\.\d+)+-') { $flags += '--prerelease' }
+          if ((git cat-file -t "refs/tags/$tag") -eq 'tag') { $flags += '--notes-from-tag' }
+          else { $flags += '--generate-notes' }
+          gh release create --verify-tag --title "WinTombstone $tag" @flags -- $tag @files
