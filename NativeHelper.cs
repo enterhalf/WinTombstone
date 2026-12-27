@@ -52,29 +52,28 @@ namespace WinTombstone
         private static extern int SetWindowLong(nint hwnd, int index, int value);
 
         [DllImport("user32.dll")]
-        private static extern bool SetLayeredWindowAttributes(nint hwnd, uint key, byte alpha, uint flags);
+        internal static extern bool GetLayeredWindowAttributes(nint hwnd, out uint key, out byte alpha, out uint flags);
 
         [DllImport("user32.dll")]
         internal static extern bool IsZoomed(nint hwnd);
 
+        internal const int OverlayFadeStyles = 0x20 | 0x08000000; // WS_EX_TRANSPARENT | WS_EX_NOACTIVATE
+
         internal static bool BeginOverlayFade(nint window)
         {
-            // 只改即将销毁的墓碑。穿透输入、不抢焦点，实际应用从解冻的第一帧就可以操作。
-            const int layered = 0x80000, transparent = 0x20, noActivate = 0x08000000;
-            int style = GetWindowLong(window, GWL_EXSTYLE) | layered | transparent | noActivate;
-            if (SetWindowLong(window, GWL_EXSTYLE, style) == 0 && Marshal.GetLastPInvokeError() != 0) return false;
-            return SetOverlayAlpha(window, 255);
+            // 沿用当前分层表面和像素，只切换输入。原样式含 WS_EX_LAYERED，成功时返回值必非零。
+            int style = GetWindowLong(window, GWL_EXSTYLE);
+            return (style & WS_EX_LAYERED) != 0 && SetWindowLong(window, GWL_EXSTYLE, style | OverlayFadeStyles) != 0;
         }
 
-        internal static bool SetOverlayAlpha(nint window, byte alpha) => SetLayeredWindowAttributes(window, 0, alpha, 2);
+        internal static bool IsTopmost(nint window) => (GetWindowLong(window, GWL_EXSTYLE) & 0x8) != 0;
 
         internal static bool PlaceAbove(nint overlay, nint original)
         {
             nint previous = GetWindow(original, GW_HWNDPREV);
             if (previous == overlay) return true;
             // 紧挨置顶窗口时用 HWND_TOP，避免把普通墓碑提升到置顶组。
-            const int topmost = 0x8;
-            if (previous != 0 && (GetWindowLong(previous, GWL_EXSTYLE) & topmost) != 0) previous = 0;
+            if (previous != 0 && IsTopmost(previous)) previous = 0;
             return SetWindowPos(overlay, previous, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
 
@@ -410,6 +409,7 @@ namespace WinTombstone
         public const uint SWP_NOZORDER = 0x0004;
         public const uint SWP_NOACTIVATE = 0x0010;
         public const uint SWP_SHOWWINDOW = 0x0040;
+        internal const uint SWP_NOOWNERZORDER = 0x0200;
 
         [DllImport("user32.dll", SetLastError = true)]
         public static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
@@ -420,6 +420,7 @@ namespace WinTombstone
         public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
 
         public const int GWL_EXSTYLE = -20;
+        internal const int WS_EX_LAYERED = 0x00080000;
         public const int WS_EX_APPWINDOW = 0x00040000;
         public const int WS_EX_TOOLWINDOW = 0x00000080;
 

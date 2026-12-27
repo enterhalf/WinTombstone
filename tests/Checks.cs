@@ -302,6 +302,7 @@ internal static class Checks
 
     private sealed class TestOverlay(TargetApp app, Action resume) : OverlayForm(app, null, resume)
     {
+        public void Recreate() => RecreateHandle();
         public void Down(Point p, int clicks = 1) => OnMouseDown(new(MouseButtons.Left, clicks, p.X, p.Y, 0));
         public void MoveTo(Point p) => OnMouseMove(new(MouseButtons.Left, 0, p.X, p.Y, 0));
         public void Up(Point p) => OnMouseUp(new(MouseButtons.Left, 1, p.X, p.Y, 0));
@@ -333,6 +334,10 @@ internal static class Checks
         }
     }
 
+    private static bool OpaqueCover(nint handle) =>
+        (NativeHelper.GetWindowLong(handle, NativeHelper.GWL_EXSTYLE) & 0x08080020) == NativeHelper.WS_EX_LAYERED &&
+        NativeHelper.GetLayeredWindowAttributes(handle, out _, out byte alpha, out uint flags) && flags == 2 && alpha == 255;
+
     private static async Task TestOverlayInput(TrayHost host, TargetApp app, string settingsPath)
     {
         int resumes = 0;
@@ -341,6 +346,9 @@ internal static class Checks
             ShowInTaskbar = false, Bounds = new(-10000, -10000, 800, 450), MotionEnabled = true,
             AnimationStyle = AnimationStyles.Frost
         };
+        Check(OpaqueCover(overlay.Handle), "cover is layered, opaque and interactive before the first show");
+        overlay.Recreate();
+        Check(OpaqueCover(overlay.Handle), "a recreated handle starts with the same opaque surface");
         overlay.Show();
         overlay.Refresh();
         var rect = overlay.ToggleBounds;
@@ -603,7 +611,7 @@ internal static class Checks
         Check(image.GetPixel(400, offset) == still.GetPixel(400, offset), "frames preserve the interior and return to the static outline");
         using var tiny = new Bitmap(9, 5);
         using var surface = Graphics.FromImage(tiny);
-        FrostRim.Draw(surface, new(0, 0, 9, 5), 192, .5f, false);
+        FrostRim.Draw(surface, new(0, 0, 9, 5), 192, .5f);
         Check(tiny.GetPixel(3, 0).B > 200, "very small windows use the plain outline without overlapping effects");
     }
 
@@ -879,7 +887,7 @@ internal static class Checks
             await tick;
             Check(!app.IsFrozen && NativeHelper.IsWindowVisible(hwnd), "foreground change during observation prevents freeze");
             foreground = Environment.ProcessId;
-            for (int i = 0; i < 3; i++)
+            for (int i = 0; i < 4; i++)
             {
                 core.Settings.BlurScreenshots = i == 1;
                 core.Settings.EnableAnimations = i == 0;
@@ -888,6 +896,8 @@ internal static class Checks
                 FormStyle.RefreshMotion(core.Settings);
                 Check(await core.FreezeAsync(app, expected: target.Key) && !NativeHelper.IsWindowVisible(hwnd), "native freeze and hide");
                 var overlay = Application.OpenForms.OfType<OverlayForm>().Single();
+                nint handle = overlay.Handle;
+                Check(OpaqueCover(handle), "both motion and static covers are already opaque and accept input");
                 Check(overlay.Committed && overlay.MotionEnabled == FormStyle.AllowMotion(core.Settings) && overlay.AnimationStyle == core.Settings.AnimationStyle,
                     "overlay follows commit, animation style and system motion policy");
                 Check(overlay.IsAnimating == (i == 0), $"real freeze respects motion setting ({overlay.MotionEnabled}, DPI {overlay.DeviceDpi})");
@@ -916,13 +926,18 @@ internal static class Checks
                 }
                 else
                 {
-                    nint handle = overlay.Handle;
-                    var settled = i == 0 ? RimLine(overlay) : null;
+                    if (i == 3)
+                    {
+                        core.Settings.EnableAnimations = core.Settings.AlwaysAnimate = true;
+                        FormStyle.RefreshMotion(core.Settings);
+                        Check(overlay.Handle == handle && OpaqueCover(handle), "enabling frost on a frozen cover keeps its surface");
+                    }
+                    var settled = core.Settings.EnableAnimations ? RimLine(overlay) : null;
                     Check(!overlay.HasRenderCache, "a frozen repaint retains no frame, scaled preview or edge samples");
                     Check(core.Unfreeze(app), "native resume");
                     if (settled != null)
                     {
-                        Check(settled.SequenceEqual(RimLine(overlay)), "release starts at the static rim, without a second flash");
+                        Check(settled.SequenceEqual(RimLine(overlay)), $"{overlay.AnimationStyle} release starts at the static rim without a second flash");
                         Check(!app.IsFrozen && overlay.IsFading && overlay.IsAnimating && overlay.Handle == handle &&
                             (NativeHelper.GetWindowLong(handle, NativeHelper.GWL_EXSTYLE) & 0x08080020) == 0x08080020,
                             "resume immediately releases job and fades the same click-through nonactivating HWND");
@@ -931,11 +946,14 @@ internal static class Checks
                         Check(!overlay.IsDisposed, "animation does not gate probe recovery");
                     }
                 }
-                if (i != 0) Check(overlay.IsDisposed, "motion off disposes the cover immediately");
+                if (!core.Settings.EnableAnimations) Check(overlay.IsDisposed, "motion off disposes the cover immediately");
                 await WaitUntil(() => overlay.IsDisposed && !overlay.IsAnimating, "restored window retains no animation timer or cover");
                 await WaitUntil(() => File.GetLastWriteTimeUtc(beat) > stamp && NativeHelper.IsWindowVisible(hwnd), "heartbeat and window restored");
                 await WaitUntil(() => File.Exists(shown), "probe recorded its first visible WM_WINDOWPOSCHANGED");
-                string firstPosition = File.ReadAllText(shown);
+                string[] firstShow = File.ReadAllText(shown).Split(';');
+                if (core.Settings.EnableAnimations)
+                    Check(firstShow[1] == handle.ToString(), "the first visible frame is already directly below the fading cover");
+                string firstPosition = firstShow[0];
                 Check(firstPosition == $"{targetPoint.X},{targetPoint.Y}" && NativeHelper.GetWindowRect(hwnd, out var rect) &&
                     rect.Left == targetPoint.X && rect.Top == targetPoint.Y,
                     $"dragged restore (motion={core.Settings.EnableAnimations}, blur={core.Settings.BlurScreenshots}): first visible {firstPosition} and final position match {targetPoint}");
@@ -1025,17 +1043,18 @@ internal static class Checks
         protected override bool ShowWithoutActivation => true;
         private readonly System.Windows.Forms.Timer _timer = new() { Interval = 40 };
         private bool _hidden;
-        private Point? _firstVisible;
+        private string? _firstVisible;
 
         protected override void WndProc(ref Message m)
         {
-            // WM_SHOWWINDOW 发生在显示之前。只锁存隐藏后首次已经可见的位置，不能被紧接着的移动覆盖。
+            // 只锁存隐藏后首次已可见的位置和上方 HWND，不能被之后的移动或调层覆盖。
             const int WM_WINDOWPOSCHANGED = 0x0047;
             if (m.Msg == WM_WINDOWPOSCHANGED)
             {
                 bool visible = NativeHelper.IsWindowVisible(m.HWnd);
                 if (!visible) _firstVisible = null;
-                else if (_hidden && NativeHelper.GetWindowRect(m.HWnd, out var rect)) _firstVisible = new(rect.Left, rect.Top);
+                else if (_hidden && NativeHelper.GetWindowRect(m.HWnd, out var rect))
+                    _firstVisible = $"{rect.Left},{rect.Top};{NativeHelper.GetWindow(m.HWnd, NativeHelper.GW_HWNDPREV)}";
                 _hidden = !visible;
             }
             base.WndProc(ref m);
@@ -1051,9 +1070,9 @@ internal static class Checks
             {
                 // 不在窗口消息里做 I/O；心跳只负责发布锁存值，不在这里重新读取窗口位置。
                 File.WriteAllText(beat, Environment.TickCount64.ToString());
-                if (_firstVisible is { } point)
+                if (_firstVisible is { } first)
                 {
-                    File.WriteAllText(beat + ".tmp", $"{point.X},{point.Y}");
+                    File.WriteAllText(beat + ".tmp", first);
                     File.Move(beat + ".tmp", beat + ".shown", overwrite: true);
                     _firstVisible = null;
                 }

@@ -13,12 +13,16 @@ public partial class OverlayForm
     private int _durationMs;
     private float _rimProgress = 1;
     private float _lastRealmProgress;
+    private float _lastFrostProgress = 1;
     private bool _systemSuppressed;
     private nint _resumedWindow;
     private int _resumedPid;
-    private bool _placed;
+    private bool _activateOnFinish;
+    internal bool OriginalShown { get; private set; }
     internal bool IsAnimating => _motionTimer != null;
     internal bool IsFading => _resumedWindow != 0;
+    internal bool CanFade => Committed && IsHandleCreated && CanAnimate;
+    private bool SameOriginal => NativeHelper.GetWindowThreadProcessId(_resumedWindow, out uint pid) != 0 && pid == _resumedPid;
 
     // 系统禁动时保留静态折射；用户选「关闭」才退回普通蓝边。
     private bool ShowRealm => AnimationStyle == AnimationStyles.LightRealm && (MotionEnabled || _systemSuppressed);
@@ -50,7 +54,9 @@ public partial class OverlayForm
         {
             if (!ShowRealm)
             {
-                if (MotionEnabled && progress < 1) FrostRim.Draw(g, frame, DeviceDpi, progress, IsFading);
+                // 冰蓝只淡出最后一次提交的画面，打断入场后的重绘也不换相位。
+                if (IsFading) progress = _lastFrostProgress;
+                if (MotionEnabled && progress < 1) FrostRim.Draw(g, frame, DeviceDpi, progress);
                 else FrostRim.DrawOutline(g, frame, DeviceDpi);
                 return;
             }
@@ -87,19 +93,19 @@ public partial class OverlayForm
     }
 
     // 调到这里时 Job 已解冻，原窗也已收到显示请求。动画失败只能丢弃旧画面。
-    internal void FadeOrDispose(nint original, int pid)
+    internal void FadeOrDispose(nint original, int pid, bool activate = false)
     {
         try
         {
-            if (Committed && CanAnimate && NativeHelper.BeginOverlayFade(Handle))
+            if (CanFade && NativeHelper.BeginOverlayFade(Handle))
             {
                 _targetApp.PropertyChanged -= TargetChanged;
                 _gesture = Gesture.None;
                 if (Capture) Capture = false;
                 _resumedWindow = original;
                 _resumedPid = pid;
+                _activateOnFinish = activate;
                 StartTimer();
-                Invalidate();
                 return;
             }
         }
@@ -131,31 +137,28 @@ public partial class OverlayForm
             long elapsed = Environment.TickCount64 - _started;
             if (!MotionEnabled || !Visible || WindowState != FormWindowState.Normal || elapsed >= _durationMs)
             {
+                // 提前激活会让原窗越过墓碑。仅在自然结束且用户没有切到别处时交接前台。
+                if (elapsed >= _durationMs && _activateOnFinish && SameOriginal && NativeHelper.IsWindowVisible(_resumedWindow) &&
+                    IsHandleCreated && NativeHelper.GetForegroundWindow() == Handle)
+                    NativeHelper.SetForegroundWindow(_resumedWindow);
                 FinishTransition();
                 return;
             }
+            if (IsFading && !OriginalShown)
+            {
+                // 异步请求尚未执行时保持原画面，不移动墓碑，也不阻塞目标程序。
+                if (!SameOriginal) { Dispose(); return; }
+                if (!NativeHelper.IsWindowVisible(_resumedWindow)) return;
+                OriginalShown = true;
+            }
+            // 复用入场计时器时可能立即收到旧 Tick。不要把 Opacity 写回 1，让 WinForms 退出分层。
+            if (IsFading && elapsed <= 0) return;
             _rimProgress = (float)elapsed / _durationMs;
             if (IsFading)
             {
-                if (!_placed)
-                {
-                    // ShowWindowAsync 未必已完成。只调整墓碑自身的 Z 序，不置顶或激活后台应用。
-                    if (NativeHelper.GetWindowThreadProcessId(_resumedWindow, out uint pid) == 0 || pid != _resumedPid)
-                    {
-                        Dispose();
-                        return;
-                    }
-                    if (!NativeHelper.IsWindowVisible(_resumedWindow)) return;
-                    if (!NativeHelper.PlaceAbove(Handle, _resumedWindow)) { Dispose(); return; }
-                    _placed = true;
-                }
                 double remaining = 1 - _rimProgress;
-                if (!NativeHelper.SetOverlayAlpha(Handle, (byte)Math.Round(255 * remaining * remaining)))
-                {
-                    Dispose();
-                    return;
-                }
-                // 经典冰蓝解冻只淡出一次绘制的轮廓，光界力在同一穿透窗口上继续消散。
+                Opacity = remaining * remaining;
+                // 冰蓝不需要重绘，光界力只更新边缘。
                 if (AnimationStyle == AnimationStyles.Frost) return;
             }
             InvalidateRim();

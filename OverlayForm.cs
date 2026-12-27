@@ -32,10 +32,24 @@ namespace WinTombstone
 
         protected override bool ShowWithoutActivation => true;
 
+        // 淡出中若系统重建句柄，新句柄也必须从一开始就穿透输入。
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                if (IsFading) cp.ExStyle |= NativeHelper.OverlayFadeStyles;
+                return cp;
+            }
+        }
+
         public OverlayForm(TargetApp app, Bitmap? screenshot, Action unfreezeCallback, bool blurred = false,
             string? windowExePath = null)
         {
             InitializeComponent();
+            // 由 WinForms 在每次创建句柄时准备分层表面，默认完全不透明、正常接收输入。
+            // 即使冻结时关闭了动效，之后开启也不必在可见窗口上临时切换分层。
+            AllowTransparency = true;
             _targetApp = app;
             _windowExePath = string.IsNullOrWhiteSpace(windowExePath) ? null : windowExePath;
             _screenshot = screenshot;
@@ -131,7 +145,11 @@ namespace WinTombstone
                 float progress = !Committed && ShowRealm ? 0 : _rimProgress;
                 PaintOverlay(buffer.Graphics, progress);
                 buffer.Render();
-                if (!IsFading) _lastRealmProgress = ShowRealm ? progress : 0;
+                if (!IsFading)
+                {
+                    _lastRealmProgress = ShowRealm ? progress : 0;
+                    _lastFrostProgress = !ShowRealm && MotionEnabled ? progress : 1;
+                }
             }
             finally
             {

@@ -143,33 +143,48 @@ internal sealed class WindowCover : IWindowCover
             throw new InvalidOperationException(Localization.Get("WindowError"));
     }
 
-    private bool RequestShow(bool activate)
+    private bool RequestShow(bool activate, nint below = 0)
     {
         if (_preview.Minimized)
             return NativeHelper.ShowWindowAsync(Original, activate ? NativeHelper.SW_RESTORE : NativeHelper.SW_SHOWMINNOACTIVE);
 
         var location = _overlay.Location;
-        if (_overlay.WindowState != FormWindowState.Normal || location == _preview.Bounds.Location)
-            return NativeHelper.ShowWindowAsync(Original, NativeHelper.SW_SHOWNA);
+        bool move = _overlay.WindowState == FormWindowState.Normal && location != _preview.Bounds.Location;
+        if (!move && below == 0) return NativeHelper.ShowWindowAsync(Original, NativeHelper.SW_SHOWNA);
 
-        // 分开投递显示和移动会让原窗先在旧位置露出一帧。用同一次请求提交墓碑的屏幕坐标和显示标志。
-        return NativeHelper.SetWindowPos(Original, 0, location.X, location.Y, 0, 0,
+        // 同一次异步请求提交显示、拖动后的坐标和层序。原窗第一帧就在原地不动的墓碑下面。
+        return NativeHelper.SetWindowPos(Original, below, location.X, location.Y, 0, 0,
             NativeHelper.SWP_SHOWWINDOW | NativeHelper.SWP_ASYNCWINDOWPOS | NativeHelper.SWP_NOSIZE |
-            NativeHelper.SWP_NOZORDER | NativeHelper.SWP_NOACTIVATE);
+            NativeHelper.SWP_NOACTIVATE | (move ? 0 : NativeHelper.SWP_NOMOVE) |
+            (below == 0 ? NativeHelper.SWP_NOZORDER : NativeHelper.SWP_NOOWNERZORDER));
+    }
+
+    private void EnsureShown(object? sender, EventArgs e)
+    {
+        // 退出、禁动或目标线程迟迟未处理请求时，插入参照 HWND 可能先销毁。只对仍未显示的
+        // 原窗补一次不依赖墓碑的请求，保留拖动位置，不重新拉起已经显示过又自行隐藏的窗口。
+        _overlay.HandleDestroyed -= EnsureShown;
+        if (!_overlay.OriginalShown && Hidden && NativeHelper.GetWindowThreadProcessId(Original, out uint pid) != 0 &&
+            pid == _preview.Key.Pid) RequestShow(false);
     }
 
     public void Restore(bool activate)
     {
         if (_hideRequested && SameWindow)
         {
+            // 同一应用可能有多个窗口，只把当前墓碑的前台资格交给它对应的原窗。
+            activate = activate && _overlay.IsHandleCreated && NativeHelper.GetForegroundWindow() == _overlay.Handle;
+            if (!_preview.Minimized && _overlay.CanFade && !NativeHelper.IsTopmost(Original) &&
+                !NativeHelper.IsTopmost(_overlay.Handle) && RequestShow(false, _overlay.Handle))
+            {
+                _overlay.HandleDestroyed += EnsureShown;
+                _overlay.FadeOrDispose(Original, _preview.Key.Pid, activate);
+                return;
+            }
+            // 最小化、无动效、置顶窗口或带层序的请求失败，均走原有恢复路径。失败时保留可操作的墓碑。
             if (!RequestShow(activate) && Hidden)
                 throw new InvalidOperationException(Localization.Get("WindowError"));
             if (activate) NativeHelper.SetForegroundWindow(Original);
-            if (!_preview.Minimized)
-            {
-                _overlay.FadeOrDispose(Original, _preview.Key.Pid);
-                return;
-            }
         }
         _overlay.Dispose();
     }

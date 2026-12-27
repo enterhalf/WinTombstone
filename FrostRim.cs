@@ -35,12 +35,12 @@ internal static class FrostRim
         return stroke;
     }
 
-    internal static void Draw(Graphics g, Rectangle frame, int dpi, float progress, bool releasing)
+    internal static void Draw(Graphics g, Rectangle frame, int dpi, float progress)
     {
         int stroke = DrawOutline(g, frame, dpi);
         int depth = Depth(frame, dpi);
-        if (stroke <= 0 || depth <= stroke || (!releasing && progress >= 1)) return;
-        using var strip = LightStrip(stroke - 1, depth - 1, progress, releasing);
+        if (stroke <= 0 || depth <= stroke || progress >= 1) return;
+        using var strip = LightStrip(stroke - 1, depth - 1, progress);
         DrawStrip(g, frame, depth, strip);
     }
 
@@ -88,8 +88,8 @@ internal static class FrostRim
     }
 
     // 只计算一个窄条的像素，不随截图面积分配整窗缓冲。四角先亮，亮点沿边缘相向而行；
-    // 到中点后余辉一起收回。解冻只画一次较淡的轮廓，交由原 HWND 的淡出带走。
-    private static Bitmap LightStrip(int stroke, int depth, float progress, bool releasing)
+    // 到中点后余辉一起收回。解冻不再叠加新的高光。
+    private static Bitmap LightStrip(int stroke, int depth, float progress)
     {
         var strip = new Bitmap(Samples, depth, PixelFormat.Format32bppPArgb);
         var pixels = ArrayPool<int>.Shared.Rent(Samples * depth);
@@ -105,8 +105,8 @@ internal static class FrostRim
                 float delta = distance - front;
                 float glint = MathF.Exp(-delta * delta * 95);
                 float wake = MathF.Exp(-delta * delta * (delta > 0 ? 22 : 3.5f));
-                float light = releasing ? .52f : intensity * (.14f + .86f * wake);
-                float peak = releasing ? .24f : intensity * glint;
+                float light = intensity * (.14f + .86f * wake);
+                float peak = intensity * glint;
                 for (int y = 0; y < depth; y++)
                 {
                     float falloff = 1 - Math.Max(0, y - stroke) / (float)(depth - stroke);
