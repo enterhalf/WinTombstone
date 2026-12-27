@@ -107,11 +107,13 @@ internal sealed class CoreManager : IDisposable
             }
             if (automatic && !CanAutoFreeze(app, targets)) return false;
             var fresh = _registry.Reserve(app, targets);
+            // 枚举期间已离开原窗，即使截图结束时又切回，也不再主动交接。
+            if (foreground != 0 && NativeHelper.GetForegroundWindow() != foreground) foreground = 0;
             previews = await Task.Run(() => WindowPreview.PrepareAsync(fresh, preferences.BlurScreenshots, token), token);
             token.ThrowIfCancellationRequested();
             if (automatic && !CanAutoFreeze(app, targets)) return false;
             var covers = new List<WindowCover>(previews.Count);
-            WindowCover? mouseCover = null;
+            WindowCover? foregroundCover = null;
             foreach (var preview in previews)
             {
                 token.ThrowIfCancellationRequested();
@@ -120,7 +122,7 @@ internal sealed class CoreManager : IDisposable
                 _registry.Attach(key, cover);
                 covers.Add(cover);
                 cover.ShowPreview(automatic, foreground, token);
-                if (!preview.Minimized && preview.Handle == foreground) mouseCover = cover;
+                if (!preview.Minimized && preview.Handle == foreground) foregroundCover = cover;
             }
             // 所有原窗仍可见、进程仍在运行。只等待这一批最慢的入场，不按窗口串行等待。
             // 换序单独限时；所有窗口就位后再给动画 Tick 留出 2 秒兜底时间。
@@ -145,13 +147,20 @@ internal sealed class CoreManager : IDisposable
                 token.ThrowIfCancellationRequested();
                 if (automatic && !CanAutoFreeze(app, targets)) return false;
                 // 原进程仍在运行，可能再次锁鼠标。复用已有等待，不另设计时器。
-                mouseCover?.CheckMouse(token);
+                foregroundCover?.CheckMouse(token);
             }
             foreach (var cover in covers) cover.FinishPreview();
             token.ThrowIfCancellationRequested();
             if (!_registry.AllAlive(app) || !covers.TrueForAll(c => c.CanHide)) return false;
             if (automatic && !CanAutoFreeze(app, targets)) return false;
-            foreach (var cover in covers) cover.HideOriginal();
+            foreach (var cover in covers)
+            {
+                cover.HideOriginal();
+                token.ThrowIfCancellationRequested();
+            }
+            // 激活可能触发重绘或改变层序，不能插在整批检查与隐藏之间。只在请求发完后尝试一次。
+            foregroundCover?.TryHandoffAfterHideRequest();
+            token.ThrowIfCancellationRequested(); // 交接可能同步触发恢复，已释放的会话不能再查 AllHidden。
 
             // 异步隐藏必须在挂起进程前处理完。无响应则回滚，而不是把 UI 一并卡住。
             long deadline = Environment.TickCount64 + 600;
@@ -160,14 +169,14 @@ internal sealed class CoreManager : IDisposable
                 if (Environment.TickCount64 >= deadline) throw new TimeoutException(Localization.Get("WindowError"));
                 await Task.Delay(15, token);
                 token.ThrowIfCancellationRequested();
-                mouseCover?.CheckMouse(token);
+                foregroundCover?.CheckMouse(token);
             }
             token.ThrowIfCancellationRequested();
             if (!covers.TrueForAll(c => c.CanCommit)) return false;
             if (automatic && !CanAutoFreeze(app, targets)) return false;
             _registry.Commit(app, automatic);
             committed = true;
-            mouseCover?.CheckMouse(final: true);
+            foregroundCover?.CheckMouse(final: true);
             return true;
         }
         catch (OperationCanceledException) when (operation.IsCancellationRequested) { return false; }

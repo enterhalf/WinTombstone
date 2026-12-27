@@ -163,8 +163,25 @@ internal static class Checks
             "automatic and background freezes never take ownership of the mouse");
         static FreezeMouse Start() => FreezeMouse.Begin(false, original, original, cover)!;
         var mouse = Start();
-        Check(mouse.Check(original, false, false) == (false, false), "a normal foreground app keeps focus when the mouse is free");
-        Check(mouse.Check(original, true, false) == (true, true) && mouse.Check(original, true, false) == (true, false),
+        Check(mouse.Check(original, false, false) == default && mouse.AfterHideRequested(original, cover, true) &&
+            !mouse.AfterHideRequested(original, cover, true) && mouse.Check(original, true, false) == (true, false),
+            "a free cursor waits for the hide request, then a denied handoff cannot be retried by a re-lock");
+        mouse = Start();
+        Check(!mouse.AfterHideRequested(original, cover, false) && !mouse.AfterHideRequested(original, cover, true) &&
+            mouse.Check(original, false, true) == default && mouse.Check(original, true, false) == (true, false),
+            "an already hidden original or unavailable cover skips handoff permanently but still allows unclipping");
+        mouse = Start();
+        Check(mouse.Check(other, false, false) == default && !mouse.AfterHideRequested(original, cover, true) &&
+            !Start().AfterHideRequested(other, cover, true) && !Start().AfterHideRequested(0, cover, true) &&
+            !Start().AfterHideRequested(original, other, true),
+            "switching away, losing foreground or replacing the cover disarms the handoff");
+        mouse = Start();
+        Check(mouse.Check(cover, false, false) == default && !mouse.AfterHideRequested(original, cover, true) &&
+            !Start().AfterHideRequested(cover, cover, true),
+            "a preview that already received focus never requests it again");
+        mouse = Start();
+        Check(mouse.Check(original, true, false) == (true, true) && mouse.Check(original, true, false) == (true, false) &&
+            !mouse.AfterHideRequested(original, cover, true),
             "release the first clip and re-locks without repeating a denied focus request");
         Check(mouse.Check(cover, false, false) == (false, false) && mouse.Check(cover, true, false) == (true, false),
             "an active preview only clears the target's renewed mouse constraint");
@@ -946,6 +963,11 @@ internal static class Checks
             "4K preview reduces to a 960 x 540 bitmap at 32 bits per pixel");
     }
 
+    private sealed class BackgroundAnchor : Form
+    {
+        protected override bool ShowWithoutActivation => true;
+    }
+
     // 唯一的可执行路径，绝不按名称操作用户的其他应用。
     private static async Task NativeCycle(bool withShell)
     {
@@ -1015,6 +1037,18 @@ internal static class Checks
             core.RestoreAll();
             Check(!await pending && !app.IsFrozen, "restore all supersedes pending freeze");
             Check(!await core.FreezeAsync(app, expected: new(target.Key.Pid, 0)) && !app.IsFrozen && NativeHelper.IsWindowVisible(hwnd), "outdated shortcut target ignored");
+            // 模拟另一个窗口叠在后台应用上方。只调整两个屏外测试窗，不依赖用户前台或 WinUI 刚退出时的层序。
+            var desktop = SystemInformation.VirtualScreen;
+            using var anchor = new BackgroundAnchor
+            {
+                StartPosition = FormStartPosition.Manual, ShowInTaskbar = false,
+                Bounds = new(desktop.Left - 2048, desktop.Top - 2048, 160, 90)
+            };
+            anchor.Show();
+            Check(NativeHelper.SetWindowPos(hwnd, anchor.Handle, 0, 0, 0, 0, NativeHelper.SWP_ASYNCWINDOWPOS |
+                NativeHelper.SWP_NOOWNERZORDER | NativeHelper.SWP_NOMOVE | NativeHelper.SWP_NOSIZE | NativeHelper.SWP_NOACTIVATE),
+                "position the background probe below a nonactivating test window");
+            await WaitUntil(() => NativeHelper.IsDirectlyAbove(anchor.Handle, hwnd), "the probe starts in the background");
             app.AutoFreeze = true;
             time = 4000;
             await core.TickAsync();
@@ -1024,6 +1058,9 @@ internal static class Checks
             time += 1000;
             await core.TickAsync();
             Check(app.IsAutoFrozen && !NativeHelper.IsWindowVisible(hwnd), "automatic freeze after measured timeout");
+            var automaticCover = Application.OpenForms.OfType<OverlayForm>().Single();
+            Check(NativeHelper.IsDirectlyAbove(anchor.Handle, automaticCover.Handle) &&
+                NativeHelper.GetForegroundWindow() != automaticCover.Handle, "automatic freeze keeps the cover below the other window and inactive");
             foreground = child.Id;
             await core.TickAsync();
             await WaitUntil(() => !app.IsFrozen && NativeHelper.IsWindowVisible(hwnd), "automatic foreground resume");

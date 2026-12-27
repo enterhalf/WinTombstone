@@ -93,11 +93,11 @@ internal sealed class WindowPreview(ProcessTarget target, nint handle, Rectangle
     }
 }
 
-// 只跟踪手动冻结时的这一对窗口。纯策略，不读写系统鼠标状态。
+// 只跟踪手动冻结时的这一对窗口。提前释放鼠标和异步隐藏期间的交接共用一次前台请求。
 internal sealed class FreezeMouse
 {
     private readonly nint _original, _overlay;
-    private bool _handedOff, _stopped;
+    private bool _handoffUsed, _stopped;
 
     private FreezeMouse(nint original, nint overlay) => (_original, _overlay) = (original, overlay);
 
@@ -107,15 +107,31 @@ internal sealed class FreezeMouse
 
     internal (bool Unclip, bool Activate) Check(nint foreground, bool clipped, bool hiddenOrCaptured, bool final = false)
     {
+        bool activate = Observe(foreground, !final && (clipped || hiddenOrCaptured));
+        if (_stopped) return default;
+        _stopped = final;
+        return (clipped, activate);
+    }
+
+    internal bool AfterHideRequested(nint foreground, nint overlay, bool canHandoff)
+    {
+        if (overlay != _overlay) _stopped = true;
+        bool activate = Observe(foreground, requestHandoff: canHandoff);
+        _handoffUsed = true; // 即使原窗已隐藏或遮罩暂不可用，后续轮询也只能解除剪裁。
+        return activate;
+    }
+
+    private bool Observe(nint foreground, bool requestHandoff)
+    {
         if (_stopped || (foreground != _original && foreground != _overlay))
         {
             _stopped = true;
-            return default;
+            return false;
         }
-        bool activate = !_handedOff && !final && foreground == _original && (clipped || hiddenOrCaptured);
-        _handedOff |= activate || foreground == _overlay;
-        _stopped = final;
-        return (clipped, activate);
+        // 调用系统前即用掉资格。即使被拒绝或同步重入，之后也只处理重新锁定的鼠标。
+        bool activate = requestHandoff && !_handoffUsed && foreground == _original;
+        _handoffUsed |= activate || foreground == _overlay;
+        return activate;
     }
 }
 
@@ -204,9 +220,9 @@ internal sealed class WindowCover : IWindowCover
         if (_preview.Minimized || _shownAt != 0) return true;
         // 换序可能稍后才生效。只提交期间新增的待绘区域，不重发请求，也不把等待时间计进入场。
         _overlay.Update();
-        if (!SameHandle || !MatchesPreview() || !Covering) return false;
-        // 截图、换序期间可能已切到别处。只有此刻仍是原窗前台，才能在入场前交接鼠标。
+        // 截图、异步换序期间一旦观察到切走，即使以后切回也不再主动交接。
         if (_mouse != null && NativeHelper.GetForegroundWindow() != Original) _mouse = null;
+        if (!SameHandle || !MatchesPreview() || !Covering) return false;
         ReleaseMouse(token);
         _shownAt = Stopwatch.GetTimestamp();
         _overlay.StartRim();
@@ -241,9 +257,19 @@ internal sealed class WindowCover : IWindowCover
     // 等待时应用仍在运行，可能关闭、最小化或挪动。整批复核通过之前不能隐藏任何原窗。
     internal bool CanHide => ReadyToHide && SameWindow && MatchesPreview() && CoverReady;
 
+    // 仅利用 SW_HIDE 尚未生效的空隙；已经隐藏、切走或交接被拒绝都不补抢前台。
+    internal void TryHandoffAfterHideRequest()
+    {
+        if (!_hideRequested || _mouse is not { } mouse) return;
+        nint overlay = _overlay.IsHandleCreated ? _overlay.Handle : 0;
+        bool canHandoff = SameHandle && CoverReady && !Hidden;
+        if (mouse.AfterHideRequested(NativeHelper.GetForegroundWindow(), overlay, canHandoff))
+            NativeHelper.SetForegroundWindow(overlay);
+    }
+
     public void HideOriginal()
     {
-        if (!ReadyToHide || !SameHandle || !CoverReady)
+        if (!ReadyToHide || !SameHandle || !MatchesPreview() || !CoverReady)
             throw new InvalidOperationException(Localization.Get("TargetChanged"));
         _hideRequested = true;
         if (!NativeHelper.ShowWindowAsync(Original, NativeHelper.SW_HIDE))
