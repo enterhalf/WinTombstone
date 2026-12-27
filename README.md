@@ -1,107 +1,78 @@
-# Win墓碑 (WinTombstone)
+<h1 align="center">WinTombstone · Win墓碑</h1>
 
-![Platform](https://img.shields.io/badge/Platform-Windows-0078D6?style=flat-square)
-![.NET](https://img.shields.io/badge/.NET-10.0-512BD4?style=flat-square)
-![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)
+<p align="center"><strong>按下快捷键，让游戏停在眼前。点一下原来的窗口，接着用。</strong></p>
+<p align="center">
+  <a href="https://github.com/enterhalf/WinTombstone/releases/latest">下载最新版</a> ·
+  <a href="#选哪个版本">版本选择</a> ·
+  <a href="https://github.com/enterhalf/WinTombstone/issues">反馈问题</a> ·
+  <a href="README_EN.md">English</a>
+</p>
 
-> 无感 墓碑&冻结&挂起 你的Windows程序，直到你需要它们的那一刻。
+![光界力演示：按 Ctrl + ~，银蓝色边缘沿窗口展开；单击预览，边缘随窗口恢复而消散。](docs/images/zh-demo.webp)
 
-[🇺🇸 **Read in English**](./README_EN.md)
+Win墓碑是一个 Windows 托盘工具。它能暂停后台程序，减少不必要的 CPU 和 GPU 活动，同时把最后一帧留在桌面上。你可以拖动这张预览，也可以直接点它恢复程序，无需打开进程列表。
 
-**Win墓碑** 是一款基于 .NET 10 开发的 Windows 性能优化工具。它能自动挂起（Suspend）进程以节省系统资源，并生成**墓碑窗口**提升交互体验。
+有些游戏很难用常规挂起工具暂停。以《原神》PC 客户端为例，项目维护者已用 Win墓碑成功冻结并恢复游戏。实际兼容性会随游戏版本和运行环境变化。
 
----
+> 冻结的是本机进程，不是服务器。联网游戏可能需要重连。冻结不等于存档，程序仍会占用内存。
 
-## 运行与升级
+## 选哪个版本
 
-- Windows 10 2004（19041）或更新版本，x64。通过根目录的 `WinTombstone.exe` 启动，**保留整个 `Shell` 文件夹**，不要单独运行其中的程序。
-- 如果旧版正在运行，先在旧版托盘选择「全部解冻」，确认恢复后正常退出。可将旧版旁的 `settings.json` 复制到新版根目录，再启动新版。配置不会迁移正在冻结的会话。
-- 管理界面使用 WinUI 3。关闭或最小化时，界面进程会退出以释放内存；左键点击托盘图标重新打开。退出常驻程序请使用托盘菜单。
-- 清单为空且无待清理会话时，不启动后台轮询。打开界面时会临时加载 Windows App SDK，后台只保留托盘、热键、冻结管理和必要的截图窗口。
+适用于 **Windows 10 2004（19041）及以上版本，包括 Windows 11，x64**。运行时需要管理员权限。
 
-## 💡 为什么需要Win墓碑
-* 玩游戏玩到一半有其他事做。若关闭游戏，下一次启动时间太长，且存档也没了；若游戏一直挂在后台，耗电且占用硬件资源。
-* 后台运行程序太多导致电脑卡顿。某些软件需临时用一下，重新打开麻烦，在后台又占用硬件资源。
+| 使用方式 | Full · 自带 .NET | Lite · 使用系统 .NET |
+| :--- | :--- | :--- |
+| **绿色便携版** · 解压即用 | [下载 ZIP](https://github.com/enterhalf/WinTombstone/releases/latest/download/WinTombstone-win-x64-Portable-Full.zip) | [下载 ZIP](https://github.com/enterhalf/WinTombstone/releases/latest/download/WinTombstone-win-x64-Portable-Lite.zip) |
+| **安装版** · 开始菜单、系统卸载 | [下载安装程序](https://github.com/enterhalf/WinTombstone/releases/latest/download/WinTombstone-win-x64-Setup-Full.exe) | [下载安装程序](https://github.com/enterhalf/WinTombstone/releases/latest/download/WinTombstone-win-x64-Setup-Lite.exe) |
 
-## ✨ 核心亮点
-*   **墓碑窗口**: 冻结时用带状态边框的截图替代原窗口，右下角显示应用图标和名称，模糊预览还会在左上角显示一份清晰的标识。主界面也会用蓝色描边标出已冻结的程序。
-*   **流畅交互**: 单击墓碑窗口主体即可解冻。若先拖动墓碑窗口，原窗口会在新位置恢复。
-*   **无感冻结**: 单击右下角的雪花或状态文字，或在主界面单击「自动冻结」及其开关，即可切换自动冻结。
+不确定就选 **便携版 Full**。将整个 ZIP 解压到独立目录，运行根目录的 `WinTombstone.exe`，保留旁边的 `Shell` 文件夹。
 
-## 📖 用户指南
+四个版本都包含 WinUI 组件。Lite 体积更小，需要 [.NET 10 桌面运行时（x64）](https://aka.ms/dotnet/10.0/windowsdesktop-runtime-win-x64.exe)。缺少时，安装版会在安装过程中提示，便携版通常会在首次启动时显示 .NET 下载提示。运行下载的安装程序后，再打开 Win墓碑即可。
 
-### 快速开始
-1.  运行 `WinTombstone.exe`，软件会申请管理员权限。
-2.  将你想要冻结的程序置于前台，按下默认的快捷键 **`Ctrl + ~`**。
-3.  程序加入主界面列表。墓碑窗口盖住原窗口后，Win墓碑会立即尝试释放被前台程序锁定的鼠标。入场动效结束后才隐藏原窗口并冻结进程；不播放动效时，预览也会保留至少 0.5 秒。准备期间单击墓碑窗口主体可取消冻结。
-4.  单击窗口右下角的雪花或状态文字启用自动冻结，默认等待程序转入后台 30 秒后冻结。
-5.  需要使用时，**单击**墓碑窗口主体即可解冻。
+## 从冻结到恢复
 
+1. **按下 <kbd>Ctrl</kbd> + <kbd>~</kbd>。** 让目标窗口处于前台，按下快捷键（通常是 Esc 下方那颗键，不用按 Shift）。程序自动加入列表。预览盖住窗口时，Win墓碑会尝试释放游戏锁定的鼠标。
+2. **把窗口留在桌面上。** 银蓝色的「光界力」沿四边展开，随后保持静止。冻结完成后可以把预览拖到一旁，原窗口会在新位置恢复。按错了？在准备阶段单击预览就能取消。
+3. **单击预览主体。** 程序先恢复，预览再淡出。淡出期间，后续点击会直接落到原窗口上，不用等动画播完。
 
-### 主界面功能
-*   **列表管理**：可批量添加程序，在「全部 / 已冻结 / 自动冻结」之间筛选。拖动左侧手柄或使用右侧菜单排序、移除。开启自动冻结后可编辑后台等待时间（1–86400 秒）。
-  * **设置**：设置更改立即生效，由托盘程序自动保存。添加或编辑列表条目时仍需确认。
-    *  **快捷键**: 默认快捷键为 **`Ctrl + ~`**，可自行设置。
-    *   **黑名单**: 设置禁止冻结的程序，重要的Windows系统进程不可冻结。
-    *   **同时冻结子进程**：默认开启。关闭后不再递归选择子进程；显式关联的程序仍受关联规则控制。
-    *   **关联冻结**：按可执行文件名匹配。若两个应用共用一个进程，最后一个持有者解冻时才恢复它。修改关联规则不会改变已冻结的进程集合。
-    *   **外观 → 冻结窗口截图**：默认使用清晰原图，保留文字和细节。选择「模糊预览」后，截图的宽高各缩至约 1/4，再做一次高斯模糊并释放原图。播放入场动效时，模糊预览逐渐盖住仍可见的原窗口；不播放动效时直接显示模糊预览。常驻截图像素数约为原来的 1/16，不代表整个程序的内存或截图时的峰值。更改从下次冻结开始生效。
-    *   **外观 → 主题**：可选跟随系统、浅色或深色，切换后立即生效。
-    *   **外观 → 冻结动效**：「光界力」（默认）在窗口四边柔和展开银蓝色折射光，冻结期间保持静止，不持续刷新。解冻时光带从静止状态收拢消散。「冰蓝」的高光从四角汇向各边中点，随后只保留蓝色描边。「关闭」仅显示普通蓝边。播放解冻动效时，程序先恢复，淡出的预览不拦截点击。最小化的窗口跳过动效。
-    *   **外观 → 播放方式**：可选「跟随系统」（默认）或「始终播放」。跟随系统时，若 Windows 已关闭动画或正在使用远程桌面，会跳过动画；「光界力」仍直接显示静态折射边框。
-*   **系统托盘**: 软件最小化至托盘，**右键**托盘图标可彻底退出程序。
+想让程序在切走后自己暂停？单击预览右下角的**雪花或状态文字**，即可切换自动冻结。默认在后台连续停留 **30 秒**后冻结。每个程序都能单独设置等待时间（1–86,400 秒）。
 
-## ❓ Q&A
-* 为什么有时候看不到窗口截图？
-    * 原窗口最小化、截图超时或超出截图预算时会显示占位背景，点击仍可恢复。
-* 冻结失败怎么办？
-    * 应用已退出、受保护或无法加入 Job 时，本次冻结会回滚。不会尝试接管其他工具挂起的进程。
-* 如何安全退出？
-    * 右键托盘图标退出会先取消准备中的冻结，再恢复本次运行持有的进程和窗口，最后等待配置写入。若提示“重试解冻”，请重试或执行“全部解冻”，不要直接强制结束 Win墓碑。强制终止、崩溃或断电后无法保证自动恢复。
-    * 配置保存在程序目录下的 `settings.json`。读取到损坏的 JSON 时会先备份原文件。运行错误记录在 `%LOCALAPPDATA%\WinTombstone\errors.log`。
+## 管理应用
 
-## 回归检查
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/zh-dark.webp">
+  <img src="docs/images/zh-light.webp" alt="应用管理：按状态筛选、设置各程序的后台等待时间，或一键全部解冻" width="100%">
+</picture>
 
-使用 Windows x64、.NET 10 SDK。默认检查使用模拟 Job、临时配置和测试托盘；`--native` 只冻结测试自己启动的探针进程。`--shell` 检查界面开关、最小化、管道与重新连接；`--render` 生成中英文、明暗主题和截图预览（结果位于日志首行的临时目录）。`--bench` 单独运行，界面关闭稳定 2.5 秒后采样 10 秒，记录空列表测试宿主的专用内存、工作集、CPU 时间与句柄数，不代表游戏运行时开销。
+- **托盘与列表**：左键单击托盘图标，批量添加程序、筛选冻结状态或拖动排序。关闭或最小化管理窗口会退出界面进程，不影响托盘、快捷键和已冻结的程序。
+- **外观**：默认保留清晰原图。多窗口或高分辨率场景可改用「模糊预览」，保留的截图像素约为原来的 1/16。也可以把默认的「光界力」切换为「冰蓝」或关闭动效。
+- **进程范围**：默认包含子进程。需要同时暂停模拟器等程序的独立后台组件时，可按可执行文件名添加关联。共享进程会在最后一个关联应用解冻后恢复。重要程序可加入黑名单。
+
+## 退出、升级与恢复
+
+**升级前，请在旧版托盘菜单中选择「全部解冻」，确认窗口恢复后再选择「退出」。** 便携版请解压到新目录，只需复制旧版 `WinTombstone.exe` 旁的 `settings.json` 即可保留设置。安装版从 Full 改用 Lite 时，先卸载 Full，避免混用运行时。配置文件不保存冻结会话。
+
+<details>
+<summary>没有截图，或单击后程序仍未恢复？</summary>
+
+最小化、截图超时或窗口过大时，预览可能只显示占位背景，仍可单击恢复。如果程序没有恢复，打开管理界面选择「重试解冻」，或从托盘选择「全部解冻」。不要强制结束 Win墓碑。
+
+反馈问题时，请附上 Windows 版本、目标程序版本、手动或自动冻结方式，以及复现步骤。错误日志位于 `%LOCALAPPDATA%\WinTombstone\errors.log`，分享前请隐去个人路径等信息。
+
+</details>
+
+<details>
+<summary>从源码构建与测试</summary>
+
+在 Windows x64 上安装 .NET 10 SDK，先全部解冻并从托盘退出，再在仓库根目录运行：
 
 ```powershell
-dotnet run --project tests/WinTombstone.Checks.csproj -c Release -p:Platform=x64
+.\Build-Local.ps1
 dotnet run --project tests/WinTombstone.Checks.csproj -c Release -p:Platform=x64 -- --native --shell --render
-dotnet run --project tests/WinTombstone.Checks.csproj -c Release -p:Platform=x64 -- --bench
 ```
 
-## 编译命令
+日常测试入口固定为 `publish_rim\WinTombstone.exe`。原生测试只冻结它自己启动的探针程序。托盘宿主通过 Windows Job Objects 管理冻结会话，WinUI 3 界面按需启动。
 
-**不需要装 .NET 依赖的 Release（独立版，体积大）**
-```powershell
-dotnet publish WinTombstone.csproj -c Release -r win-x64 --self-contained true -p:Platform=x64 -o .\publish_full
-```
+[发布工作流](.github/workflows/release.yml)在推送标签时自动构建两套便携版、两套安装包和 SHA-256 校验文件。也可以用 PowerShell 7 运行 `./packaging/Build-Release.ps1 -Tag 3.0.0`，在独立目录中本地打包，不会发布到 GitHub。
 
-**需要装 .NET 依赖的 Release（框架依赖，体积小）**
-```powershell
-dotnet publish WinTombstone.csproj -c Release -r win-x64 --self-contained false -p:Platform=x64 -o .\publish_standard
-```
-
-**仅编译 Release（用于调试，体积小）**
-```powershell
-dotnet build WinTombstone.csproj -c Release -p:Platform=x64
-```
-
-**仅编译 Debug（用于开发调试）**
-```powershell
-dotnet build WinTombstone.csproj -c Debug -p:Platform=x64
-```
-
-产物位置：
-- `publish_*`: `-o` 参数指定目录，请为独立版和框架依赖版使用不同的空目录
-- `build`: `bin\x64\Release\net10.0-windows10.0.19041.0\`
-
-## 🙌 致谢
-
-本项目在开发中获得了宝贵的灵感与帮助：
-
-*  感谢 [Suspend-Process-GUI](https://github.com/TomIsFat/Suspend-Process-GUI) 项目提供的灵感。
-*  感谢 **Gemini 3 Pro** 完成项目的初创。感谢 **HFreezer** 和 **Mimo** ，实现特殊软件的冻结
-
----
-Copyright © 2025 WinTombstone Developers.
+</details>
