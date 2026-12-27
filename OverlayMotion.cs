@@ -11,6 +11,7 @@ public partial class OverlayForm
     private RadiantRim? _radiance;
     private long _started;
     private int _durationMs;
+    private bool _entryStarted;
     private float _rimProgress = 1;
     private float _lastRealmProgress;
     private float _lastFrostProgress = 1;
@@ -79,17 +80,25 @@ public partial class OverlayForm
         }
     }
 
-    // 不新建提示窗。只在事务提交后启动短时钟，掉帧时按实际经过的时间前进。
-    private void StartRim()
+    // 首帧就位后即开始入场。禁动或途中切换样式也算已入场，提交时不重播。
+    internal void StartRim()
     {
+        if (_entryStarted) return;
+        _entryStarted = true;
         try
         {
-            if (IsAnimating) return;
-            if (CanAnimate) StartTimer();
-            else if (!ShowRealm) return;
+            if (!CanAnimate) return;
+            StartTimer();
             InvalidateRim();
         }
         catch (Exception ex) { Trace.TraceWarning(ex.Message); FinishTransition(); }
+    }
+
+    internal void FinishEntrance()
+    {
+        // 正常结束时计时器已释放。若 Tick 丢失，超时后也收至静态末帧。
+        if (IsAnimating) FinishTransition();
+        Update(); // 同步提交结束或切换设置留下的待绘区域，不强制重画整窗。
     }
 
     // 调到这里时 Job 已解冻，原窗也已收到显示请求。动画失败只能丢弃旧画面。
@@ -115,7 +124,7 @@ public partial class OverlayForm
 
     private void StartTimer()
     {
-        // 解冻可直接打断尚未播完的冻结，复用短时钟。
+        // 入场和解冻各自按实际经过时间推进，不保留空闲计时器。
         _durationMs = AnimationStyle switch
         {
             AnimationStyles.Frost => IsFading ? 220 : 560,

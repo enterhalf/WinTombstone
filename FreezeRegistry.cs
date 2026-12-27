@@ -65,12 +65,10 @@ internal sealed class FreezeRegistry(Func<ProcessTarget, IProcessJob> open) : ID
         catch { Release(owner); throw; }
     }
 
-    // 先登记恢复责任，再隐藏窗口；创建、隐藏或冻结中途失败均走同一个 Release。
-    public void Attach(ProcessKey key, IWindowCover cover)
-    {
-        _entries[key].Windows.Add(cover);
-        cover.HideOriginal();
-    }
+    // 预览开始前先登记恢复责任。整批入场完成后才隐藏，任意阶段取消都走同一个 Release。
+    public void Attach(ProcessKey key, IWindowCover cover) => _entries[key].Windows.Add(cover);
+
+    public bool AllAlive(TargetApp owner) => _sessions[owner].All(e => !e.Job.Exited);
 
     public bool AllHidden(TargetApp owner) => _sessions[owner].All(e => e.Windows.All(w => w.Hidden));
 

@@ -82,7 +82,7 @@ namespace WinTombstone
             if (e.PropertyName == nameof(TargetApp.State) && _targetApp.State is FreezeState.Automatic or FreezeState.Manual)
             {
                 Committed = true;
-                StartRim();
+                if (!_entryStarted) StartRim();
             }
             if (e.PropertyName == nameof(TargetApp.AutoFreeze) && ToggleBounds is { IsEmpty: false } toggle)
                 Invalidate(toggle);
@@ -90,12 +90,13 @@ namespace WinTombstone
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
-            if (e.CloseReason == CloseReason.UserClosing)
-            {
-                e.Cancel = true;
-                if (!IsFading) BeginInvoke(_unfreezeCallback);
-            }
+            bool userClosing = e.CloseReason == CloseReason.UserClosing;
+            if (userClosing) e.Cancel = true;
             base.OnFormClosing(e);
+            if (!userClosing || IsFading || IsDisposed) return;
+            // 预备阶段不能把取消排到即将提交的隐藏请求之后。
+            if (_targetApp.Busy) _unfreezeCallback();
+            else BeginInvoke(_unfreezeCallback);
         }
 
         private void UpdateIdentity()
@@ -141,8 +142,8 @@ namespace WinTombstone
             try
             {
                 using var buffer = context.Allocate(e.Graphics, client);
-                // 窗口先于冻结提交显示，不能先画满光界力再从零展开。
-                float progress = !Committed && ShowRealm ? 0 : _rimProgress;
+                // 仅可播放的光界力首帧从零展开；系统禁动时首帧就显示完整静态折射。
+                float progress = !_entryStarted && ShowRealm && CanAnimate ? 0 : _rimProgress;
                 PaintOverlay(buffer.Graphics, progress);
                 buffer.Render();
                 if (!IsFading)
@@ -239,6 +240,8 @@ namespace WinTombstone
             int threshold = LogicalToDeviceUnits(3);
             if (_gesture == Gesture.Drag || Math.Abs(dx) > threshold || Math.Abs(dy) > threshold)
             {
+                // 预备期间原窗仍在下面，拖动既不能露出原窗，也不能误当作单击。
+                if (_targetApp.Busy) { _gesture = Gesture.None; return; }
                 _gesture = Gesture.Drag;
                 Location = new Point(Left + dx, Top + dy);
             }

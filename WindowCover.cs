@@ -93,22 +93,62 @@ internal sealed class WindowPreview(ProcessTarget target, nint handle, Rectangle
     }
 }
 
+// 只跟踪手动冻结时的这一对窗口。纯策略，不读写系统鼠标状态。
+internal sealed class FreezeMouse
+{
+    private readonly nint _original, _overlay;
+    private bool _handedOff, _stopped;
+
+    private FreezeMouse(nint original, nint overlay) => (_original, _overlay) = (original, overlay);
+
+    internal static FreezeMouse? Begin(bool automatic, nint foreground, nint original, nint overlay) =>
+        !automatic && foreground == original && original != 0 && overlay != 0 && overlay != original
+            ? new(original, overlay) : null;
+
+    internal (bool Unclip, bool Activate) Check(nint foreground, bool clipped, bool hiddenOrCaptured, bool final = false)
+    {
+        if (_stopped || (foreground != _original && foreground != _overlay))
+        {
+            _stopped = true;
+            return default;
+        }
+        bool activate = !_handedOff && !final && foreground == _original && (clipped || hiddenOrCaptured);
+        _handedOff |= activate || foreground == _overlay;
+        _stopped = final;
+        return (clipped, activate);
+    }
+}
+
 internal sealed class WindowCover : IWindowCover
 {
     private readonly OverlayForm _overlay;
     private readonly WindowPreview _preview;
+    private FreezeMouse? _mouse;
+    private long _shownAt;
     private bool _hideRequested;
     private nint Original => _preview.Handle;
+    internal bool SameHandle => NativeHelper.GetWindowThreadProcessId(Original, out uint pid) != 0 && pid == _preview.Key.Pid;
     private bool SameWindow
     {
         get
         {
-            if (NativeHelper.GetWindowThreadProcessId(Original, out uint pid) == 0 || pid != _preview.Key.Pid) return false;
-            var process = NativeHelper.Inspect((int)pid) ?? throw new InvalidOperationException(Localization.Get("WindowError"));
+            if (!SameHandle) return false;
+            var process = NativeHelper.Inspect(_preview.Key.Pid) ?? throw new InvalidOperationException(Localization.Get("WindowError"));
             return process.Key == _preview.Key;
         }
     }
     public bool Hidden => !NativeHelper.IsWindowVisible(Original);
+
+    // 以各自的完整首帧为起点。静态也至少展示 500ms；正常动画与下限重叠，不串行累加。
+    internal bool ReadyToHide => _preview.Minimized || (_shownAt != 0 && !_overlay.IsAnimating &&
+        Stopwatch.GetElapsedTime(_shownAt) >= TimeSpan.FromMilliseconds(500));
+
+    private bool MatchesPreview()
+    {
+        if (Hidden || NativeHelper.IsIconic(Original) != _preview.Minimized) return false;
+        return _preview.Minimized || (NativeHelper.GetWindowRect(Original, out var rect) &&
+            _preview.Bounds == new Rectangle(rect.Left, rect.Top, rect.Width, rect.Height));
+    }
 
     public WindowCover(WindowPreview preview, TargetApp owner, AppSettings settings, Action resume)
     {
@@ -124,9 +164,9 @@ internal sealed class WindowCover : IWindowCover
 
     public void ChangeOwner(TargetApp owner) => _overlay.ChangeOwner(owner);
 
-    public void HideOriginal()
+    internal void ShowPreview(bool automatic = false, nint foreground = 0, CancellationToken token = default)
     {
-        if (!SameWindow || Hidden) throw new InvalidOperationException(Localization.Get("TargetChanged"));
+        if (!SameWindow || !MatchesPreview()) throw new InvalidOperationException(Localization.Get("TargetChanged"));
         OverlayForm.FinishTransitions(Original);
         _overlay.StartPosition = FormStartPosition.Manual;
         _overlay.Bounds = _preview.Bounds;
@@ -137,7 +177,69 @@ internal sealed class WindowCover : IWindowCover
             _overlay.SetMaximizedFrame(_preview.Bounds.Contains(screen.Bounds) ? screen.Bounds : screen.WorkingArea);
         }
         _overlay.Show();
-        if (!_preview.Minimized) NativeHelper.PlaceAbove(_overlay.Handle, Original);
+        if (_preview.Minimized)
+        {
+            _overlay.StartRim();
+            return;
+        }
+        // 先提交完整首帧，不能让异步换序把尚未绘制的表面露给用户。
+        _overlay.Update();
+        if (!SameHandle || !MatchesPreview() || !FrameReady || !NativeHelper.PlaceAbove(_overlay.Handle, Original))
+            throw new InvalidOperationException(Localization.Get("WindowError"));
+        _mouse = FreezeMouse.Begin(automatic, foreground, Original, _overlay.Handle);
+        TryStartPreview(token);
+    }
+
+    private bool FrameReady => _overlay.IsHandleCreated && _overlay.Visible &&
+        _overlay.WindowState == FormWindowState.Normal && _overlay.Bounds == _preview.Bounds &&
+        !NativeHelper.GetUpdateRect(_overlay.Handle, out _, false);
+
+    private bool Covering => FrameReady && NativeHelper.IsDirectlyAbove(_overlay.Handle, Original);
+
+    internal bool TryStartPreview(CancellationToken token = default)
+    {
+        if (_preview.Minimized || _shownAt != 0) return true;
+        // 换序可能稍后才生效。只提交期间新增的待绘区域，不重发请求，也不把等待时间计进入场。
+        _overlay.Update();
+        if (!SameHandle || !MatchesPreview() || !Covering) return false;
+        // 截图、换序期间可能已切到别处。只有此刻仍是原窗前台，才能在入场前交接鼠标。
+        if (_mouse != null && NativeHelper.GetForegroundWindow() != Original) _mouse = null;
+        ReleaseMouse(token);
+        _shownAt = Stopwatch.GetTimestamp();
+        _overlay.StartRim();
+        return true;
+    }
+
+    internal void CheckMouse(CancellationToken token = default, bool final = false)
+    {
+        if (_shownAt != 0) ReleaseMouse(token, final);
+    }
+
+    private void ReleaseMouse(CancellationToken token, bool final = false)
+    {
+        if (_mouse is not { } mouse) return;
+        token.ThrowIfCancellationRequested();
+        if (!SameHandle || !_overlay.IsHandleCreated || !_overlay.Visible ||
+            (!_hideRequested && (!MatchesPreview() || !NativeHelper.IsDirectlyAbove(_overlay.Handle, Original))) ||
+            !NativeHelper.ReleaseMouse(mouse, Original, _overlay.Handle, _preview.Bounds, final) || final)
+            _mouse = null;
+        // SetForegroundWindow 可能同步触发取消和销毁。返回后不能再启动计时器或推进下一扇窗。
+        token.ThrowIfCancellationRequested();
+    }
+
+    internal void FinishPreview()
+    {
+        if (!_preview.Minimized) _overlay.FinishEntrance();
+    }
+
+    // 等待时应用仍在运行，可能关闭、最小化或挪动。整批复核通过之前不能隐藏任何原窗。
+    internal bool CanHide => ReadyToHide && SameWindow && MatchesPreview() &&
+        (_preview.Minimized ? _overlay.Visible && _overlay.WindowState == FormWindowState.Minimized : Covering);
+
+    public void HideOriginal()
+    {
+        if (!ReadyToHide || !SameHandle || (!_preview.Minimized && !Covering))
+            throw new InvalidOperationException(Localization.Get("TargetChanged"));
         _hideRequested = true;
         if (!NativeHelper.ShowWindowAsync(Original, NativeHelper.SW_HIDE))
             throw new InvalidOperationException(Localization.Get("WindowError"));

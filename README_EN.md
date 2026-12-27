@@ -32,7 +32,7 @@
 ### Quick Start
 1.  Run `WinTombstone.exe`. The software will request administrator privileges.
 2.  Bring the program you want to freeze to the foreground and press the default shortcut **`Ctrl + ~`**.
-3.  The program is now added to the main interface list, and a Tombstone Window has been generated.
+3.  The app appears in the list. As soon as the preview covers the foreground window, WinTombstone tries to release the mouse if the app has locked it. The app keeps running until the opening effect ends, or for at least 0.5 seconds without animation. WinTombstone then hides the original window and suspends the app. Click the preview body during preparation to cancel.
 4.  Click the snowflake or its label in the lower-right corner to turn on auto-freeze. The default background timeout is 30 seconds.
 5.  When you need to use it, **single-click** the Tombstone Window, and the program instantly revives.
 
@@ -45,7 +45,7 @@
     * **Linked apps**: Programs are matched by executable name. A shared process resumes when its final owner releases it. Editing the rules does not change an existing freeze session.
     * **Appearance → Frozen window preview**: Clear (default) keeps text and details at the original resolution. Blurred reduces each dimension to about one quarter, applies a Gaussian blur with equal horizontal and vertical spread and releases the original. This retains about 1/16 of the screenshot pixels, not 1/16 of total app memory or peak capture memory. Changes apply on the next freeze.
     * **Appearance → Theme**: Choose the system, light, or dark theme. Changes take effect immediately.
-    * **Appearance → Freeze effect**: Light Realm Force (default) gently unfolds a silver-blue rim that refracts the preview along all four edges. The rim stays still without continuous redraws while the app is frozen. On resume, it dissolves from its current shape, even partway through the opening animation. Ice Blue highlights sweep from the corners to the middle of each edge, leaving a blue outline. Off shows only the plain blue outline. The app resumes before the preview fades, and clicks pass through during the fade. Minimized windows skip animations.
+    * **Appearance → Freeze effect**: Light Realm Force (default) gently unfolds a silver-blue rim that refracts the preview along all four edges. The rim stays still without continuous redraws while the app is frozen. On resume, the static rim dissolves. Ice Blue highlights sweep from the corners to the middle of each edge, leaving a blue outline. Off shows only the plain blue outline. The app resumes before the preview fades, and clicks pass through during the fade. Minimized windows skip animations.
     * **Appearance → Playback**: Choose “Follow Windows” (default) or “Always play”. Follow Windows skips animations when Windows animations are off or during Remote Desktop sessions. Light Realm Force still shows the static refractive rim.
 * **System Tray**: The software minimizes to the tray. **Right-click** the tray icon to completely exit the program.
 

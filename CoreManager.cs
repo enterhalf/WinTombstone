@@ -17,6 +17,7 @@ internal sealed class CoreManager : IDisposable
     private readonly Func<long> _now;
     private readonly FreezeRegistry _registry = new(target => new WindowsJob(target));
     private CancellationTokenSource? _preparation;
+    private AppSettings? _preparingOptions;
     private long _generation;
     private long _nextCheck;
     private bool _checking, _disposed;
@@ -44,7 +45,13 @@ internal sealed class CoreManager : IDisposable
     public void Flush() => _store.Flush();
     public void PreferencesChanged()
     {
-        CancelPreparation();
+        // 动效开关/样式由现有覆盖窗就地收尾；目标选择或截图策略改变时不能提交旧快照。
+        if (_preparingOptions is not { } before || before.FreezeChildProcesses != Settings.FreezeChildProcesses ||
+            before.BlurScreenshots != Settings.BlurScreenshots || !before.Blacklist.SequenceEqual(Settings.Blacklist) ||
+            before.LinkedApps.Count != Settings.LinkedApps.Count || before.LinkedApps.Any(pair =>
+                !Settings.LinkedApps.TryGetValue(pair.Key, out var links) || !pair.Value.SequenceEqual(links)))
+            CancelPreparation();
+        else Cooldown();
         Localization.CurrentLanguage = Settings.Language;
         SaveSettings();
     }
@@ -78,6 +85,8 @@ internal sealed class CoreManager : IDisposable
             return false;
         }
         if (!automatic) Cooldown();
+        // 手动冻结只认发起时的真实前台 HWND，不能用同进程的另一扇窗或随后切入的应用代替。
+        nint foreground = automatic ? 0 : NativeHelper.GetForegroundWindow();
         using var operation = new CancellationTokenSource();
         _preparation = operation;
         var token = operation.Token;
@@ -87,6 +96,7 @@ internal sealed class CoreManager : IDisposable
         {
             app.State = FreezeState.Preparing;
             var preferences = Settings.CopyPreferences();
+            _preparingOptions = preferences;
             string path = app.ExePath;
             var targets = await Task.Run(() => NativeHelper.Snapshot().Resolve(path, preferences), token);
             token.ThrowIfCancellationRequested();
@@ -100,13 +110,45 @@ internal sealed class CoreManager : IDisposable
             previews = await Task.Run(() => WindowPreview.PrepareAsync(fresh, preferences.BlurScreenshots, token), token);
             token.ThrowIfCancellationRequested();
             if (automatic && !CanAutoFreeze(app, targets)) return false;
-            int previousForeground = _foreground();
+            var covers = new List<WindowCover>(previews.Count);
+            WindowCover? mouseCover = null;
             foreach (var preview in previews)
             {
+                token.ThrowIfCancellationRequested();
                 var key = preview.Key;
                 var cover = new WindowCover(preview, app, Settings, () => ResumeFromWindow(key));
                 _registry.Attach(key, cover);
+                covers.Add(cover);
+                cover.ShowPreview(automatic, foreground, token);
+                if (!preview.Minimized && preview.Handle == foreground) mouseCover = cover;
             }
+            // 所有原窗仍可见、进程仍在运行。只等待这一批最慢的入场，不按窗口串行等待。
+            // 换序单独限时；所有窗口就位后再给动画 Tick 留出 2 秒兜底时间。
+            long started = Stopwatch.GetTimestamp();
+            bool placed = false;
+            while (!covers.TrueForAll(c => c.ReadyToHide))
+            {
+                if (!placed)
+                {
+                    placed = true;
+                    // 不能短路：本轮已就位的窗口各自立即开始入场。
+                    foreach (var cover in covers) placed &= cover.TryStartPreview(token);
+                    if (placed) started = Stopwatch.GetTimestamp();
+                    else if (Stopwatch.GetElapsedTime(started) >= TimeSpan.FromMilliseconds(600)) return false;
+                }
+                else if (Stopwatch.GetElapsedTime(started) >= TimeSpan.FromSeconds(2)) break;
+                await Task.Delay(15, token);
+                token.ThrowIfCancellationRequested();
+                if (automatic && !CanAutoFreeze(app, targets)) return false;
+                // 原进程仍在运行，可能再次锁鼠标。复用已有等待，不另设计时器。
+                mouseCover?.CheckMouse(token);
+            }
+            foreach (var cover in covers) cover.FinishPreview();
+            token.ThrowIfCancellationRequested();
+            if (!_registry.AllAlive(app) || !covers.TrueForAll(c => c.CanHide)) return false;
+            if (automatic && !CanAutoFreeze(app, targets)) return false;
+            foreach (var cover in covers) cover.HideOriginal();
+
             // 异步隐藏必须在挂起进程前处理完。无响应则回滚，而不是把 UI 一并卡住。
             long deadline = Environment.TickCount64 + 600;
             while (!_registry.AllHidden(app))
@@ -114,12 +156,14 @@ internal sealed class CoreManager : IDisposable
                 if (Environment.TickCount64 >= deadline) throw new TimeoutException(Localization.Get("WindowError"));
                 await Task.Delay(15, token);
                 token.ThrowIfCancellationRequested();
+                mouseCover?.CheckMouse(token);
             }
             token.ThrowIfCancellationRequested();
+            if (!covers.TrueForAll(c => c.SameHandle)) return false;
             if (automatic && !CanAutoFreeze(app, targets)) return false;
             _registry.Commit(app, automatic);
             committed = true;
-            if (!automatic && targets.Any(t => t.Key.Pid == previousForeground)) NativeHelper.ForceReleaseMouse();
+            mouseCover?.CheckMouse(final: true);
             return true;
         }
         catch (OperationCanceledException) when (operation.IsCancellationRequested) { return false; }
@@ -134,6 +178,7 @@ internal sealed class CoreManager : IDisposable
                 app.Observation.Reset();
             }
             if (app.Busy) app.State = FreezeState.Running;
+            _preparingOptions = null;
             _preparation = null;
         }
     }

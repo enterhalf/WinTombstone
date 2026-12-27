@@ -68,13 +68,38 @@ namespace WinTombstone
 
         internal static bool IsTopmost(nint window) => (GetWindowLong(window, GWL_EXSTYLE) & 0x8) != 0;
 
+        // 隐藏的 IME 等窗口不参与遮挡。窗口链可能在遍历中变化，查不到确定的相邻关系就放弃。
+        internal static bool IsDirectlyAbove(nint upper, nint lower)
+        {
+            if (IsTopmost(upper) != IsTopmost(lower)) return false;
+            for (int i = 0; i < 64; i++)
+            {
+                lower = GetWindow(lower, GW_HWNDPREV);
+                if (lower == 0) return false;
+                if (IsWindowVisible(lower)) return lower == upper;
+            }
+            return false;
+        }
+
+        // 仅在墓碑的首帧已画好后调用。返回成功只代表请求已发出，入场前仍要确认实际层序。
         internal static bool PlaceAbove(nint overlay, nint original)
         {
+            const uint flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
             nint previous = GetWindow(original, GW_HWNDPREV);
-            if (previous == overlay) return true;
-            // 紧挨置顶窗口时用 HWND_TOP，避免把普通墓碑提升到置顶组。
-            if (previous != 0 && IsTopmost(previous)) previous = 0;
-            return SetWindowPos(overlay, previous, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            if (previous != overlay)
+            {
+                // 只有原窗本身置顶时才进入置顶组。普通窗紧挨置顶组时仍用 HWND_TOP。
+                if (IsTopmost(original))
+                {
+                    if (previous == 0) previous = -1; // HWND_TOPMOST
+                }
+                else if (previous != 0 && IsTopmost(previous)) previous = 0;
+                if (!SetWindowPos(overlay, previous, 0, 0, 0, 0, flags)) return false;
+            }
+            // 跨线程 HWND_TOP + NOACTIVATE 可能成功却仍在原窗下。只交换同组相邻的两个可见窗，
+            // 不越过别的应用，不激活，也不等待目标线程处理请求。
+            return IsDirectlyAbove(overlay, original) || (IsDirectlyAbove(original, overlay) &&
+                SetWindowPos(original, overlay, 0, 0, 0, 0, flags | SWP_ASYNCWINDOWPOS));
         }
 
         // ================== 墓碑绘制 ==================
@@ -295,23 +320,18 @@ namespace WinTombstone
         public static extern bool ClipCursor(IntPtr lpRect);
 
         [DllImport("user32.dll")]
-        public static extern int ShowCursor(bool bShow);
+        private static extern bool GetClipCursor(out RECT rect);
 
         [DllImport("user32.dll")]
-        public static extern IntPtr SetCursor(IntPtr hCursor);
+        private static extern bool GetGUIThreadInfo(uint thread, ref GUITHREADINFO info);
 
-        [DllImport("user32.dll")]
-        public static extern IntPtr LoadCursor(IntPtr hInstance, uint lpCursorName);
-
-        [DllImport("user32.dll")]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        public static extern bool ReleaseCapture();
-
-        [DllImport("user32.dll")]
-        public static extern IntPtr GetCapture();
-
-        public const uint IDC_ARROW = 32512;
-        public const int CURSOR_SHOWING = 0x00000001;
+        [StructLayout(LayoutKind.Sequential)]
+        private struct GUITHREADINFO
+        {
+            public int cbSize, flags;
+            public nint hwndActive, hwndFocus, hwndCapture, hwndMenuOwner, hwndMoveSize, hwndCaret;
+            public RECT rcCaret;
+        }
 
         [DllImport("user32.dll")]
         public static extern bool GetCursorInfo(ref CURSORINFO pci);
@@ -325,30 +345,40 @@ namespace WinTombstone
             public Point ptScreenPos;
         }
 
-        public static void ForceReleaseMouse()
+        private static bool HiddenOrCaptured(nint original, Rectangle bounds)
         {
-            try
-            {
-                IntPtr captured = GetCapture();
-                if (captured != IntPtr.Zero)
-                    ReleaseCapture();
-
-                ClipCursor(IntPtr.Zero);
-
-                CURSORINFO ci = new CURSORINFO();
-                ci.cbSize = Marshal.SizeOf(typeof(CURSORINFO));
-                if (GetCursorInfo(ref ci))
-                {
-                    if ((ci.flags & CURSOR_SHOWING) == 0)
-                    {
-                        while (ShowCursor(true) < 0) { }
-                    }
-                }
-
-                SetCursor(LoadCursor(IntPtr.Zero, IDC_ARROW));
-            }
-            catch { }
+            var cursor = new CURSORINFO { cbSize = Marshal.SizeOf<CURSORINFO>() };
+            // 触屏/笔导致的 CURSOR_SUPPRESSED 不等于应用隐藏。捕获也只查前台线程，不释放宿主的捕获。
+            if (GetCursorInfo(ref cursor) && cursor.flags == 0 && bounds.Contains(cursor.ptScreenPos.X, cursor.ptScreenPos.Y)) return true;
+            var info = new GUITHREADINFO { cbSize = Marshal.SizeOf<GUITHREADINFO>() };
+            return GetGUIThreadInfo(0, ref info) && info.hwndActive == original && info.hwndCapture != 0;
         }
+
+        internal static bool ReleaseMouse(FreezeMouse mouse, nint original, nint overlay, Rectangle bounds, bool final)
+        {
+            nint foreground = GetForegroundWindow();
+            if (foreground != original && foreground != overlay) return false;
+            // ClipCursor 是桌面全局状态，没有所有者查询。仅认落在目标窗口内、确实限制虚拟桌面的剪裁。
+            bool clipped = GetClipCursor(out RECT r) && IsTargetClip(Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom),
+                bounds, SystemInformation.VirtualScreen);
+            bool held = !final && foreground == original && !clipped && HiddenOrCaptured(original, bounds);
+            var (unclip, activate) = mouse.Check(foreground, clipped, held, final);
+            if (unclip)
+            {
+                if (GetForegroundWindow() != foreground) return false;
+                ClipCursor(IntPtr.Zero);
+            }
+            // 只尝试一次交接，让游戏处理失焦；不更改显示计数、指针形状或位置。
+            if (activate)
+            {
+                if (GetForegroundWindow() != original) return false;
+                SetForegroundWindow(overlay);
+            }
+            return true;
+        }
+
+        internal static bool IsTargetClip(Rectangle clip, Rectangle bounds, Rectangle desktop) =>
+            clip.Width >= 0 && clip.Height >= 0 && bounds.Contains(clip) && !clip.Contains(desktop);
 
         // ================== 原有辅助方法 ==================
 
@@ -377,6 +407,9 @@ namespace WinTombstone
         [DllImport("user32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]
         public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+        [DllImport("user32.dll")]
+        internal static extern bool GetUpdateRect(nint hwnd, out RECT rect, bool erase);
 
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool PrintWindow(IntPtr hWnd, IntPtr hdcBlt, uint nFlags);

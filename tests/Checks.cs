@@ -45,6 +45,7 @@ internal static class Checks
                 TestPreview();
                 TestEdgeSamples();
                 TestObservation();
+                TestFreezeMouse();
                 Trace.Listeners.Add(new TextWriterTraceListener(Console.Error)); Trace.AutoFlush = true;
                 await TestHost();
                 if (args.Contains("--render")) await Render();
@@ -67,6 +68,8 @@ internal static class Checks
         ledger.Reserve(a, [A, C]);
         var window = new FakeCover();
         ledger.Attach(A.Key, window);
+        Check(!window.Hidden && !jobs[A.Key].Frozen, "registration alone must leave the original and job running");
+        window.HideOriginal();
         jobs[C.Key].FailFreeze = true;
         try { ledger.Commit(a, false); } catch (IOException) { }
         Check(!a.IsFrozen && !ledger.Contains(a) && !window.Hidden && !jobs[A.Key].Frozen, "partial failure rolls back job and window");
@@ -74,6 +77,7 @@ internal static class Checks
         ledger.Reserve(a, [A, C]);
         var shared = new FakeCover();
         ledger.Attach(C.Key, shared);
+        shared.HideOriginal();
         ledger.Commit(a, true);
         Check(ledger.Reserve(b, [B, C]).SequenceEqual([B]), "already frozen windows are not recaptured");
         ledger.Commit(b, false);
@@ -95,10 +99,11 @@ internal static class Checks
         var reused = new ProcessTarget(new(101, 50), A.Path);
         ledger.Reserve(a, [reused]);
         var bad = new FakeCover { FailHide = true };
-        try { ledger.Attach(reused.Key, bad); } catch (IOException) { ledger.Release(a); }
+        try { ledger.Attach(reused.Key, bad); bad.HideOriginal(); } catch (IOException) { ledger.Release(a); }
         Check(!bad.Hidden && !ledger.Contains(a) && jobs[reused.Key].Disposed, "hide failure restores window and releases unused process handle");
         ledger.Reserve(a, [reused]);
         ledger.Attach(reused.Key, window);
+        window.HideOriginal();
         ledger.Commit(a, false);
         window.FailRestore = true;
         Check(!ledger.Release(a) && a.NeedsRetry && window.Hidden, "failed window restoration is retryable");
@@ -147,6 +152,36 @@ internal static class Checks
         Check(!idle.Observe([A.Key, B.Key], 42, 56000, 10) && idle.Observe([B.Key, A.Key], 42, 66000, 10), "new instance resets timeout, enumeration order does not");
         Check(!idle.Matches([A.Key]) && !idle.Observe([new(A.Key.Pid, 999)], 42, 90000, 10), "changed process group or PID reuse invalidates old decision");
         Check(!idle.Observe([A.Key], 0, 100000, 10), "unknown foreground never triggers automatic freeze");
+    }
+
+    private static void TestFreezeMouse()
+    {
+        // 只模拟前台 HWND 和鼠标状态，不抢占真实桌面的焦点、捕获或全局剪裁。
+        const int original = 101, cover = 102, other = 103;
+        Check(FreezeMouse.Begin(true, original, original, cover) == null &&
+            FreezeMouse.Begin(false, other, original, cover) == null && FreezeMouse.Begin(false, 0, original, cover) == null,
+            "automatic and background freezes never take ownership of the mouse");
+        static FreezeMouse Start() => FreezeMouse.Begin(false, original, original, cover)!;
+        var mouse = Start();
+        Check(mouse.Check(original, false, false) == (false, false), "a normal foreground app keeps focus when the mouse is free");
+        Check(mouse.Check(original, true, false) == (true, true) && mouse.Check(original, true, false) == (true, false),
+            "release the first clip and re-locks without repeating a denied focus request");
+        Check(mouse.Check(cover, false, false) == (false, false) && mouse.Check(cover, true, false) == (true, false),
+            "an active preview only clears the target's renewed mouse constraint");
+        Check(mouse.Check(other, true, true) == default && mouse.Check(cover, true, false, final: true) == default,
+            "switching away permanently disarms the release, including the final check");
+        mouse = Start();
+        Check(mouse.Check(original, false, true) == (false, true) && mouse.Check(original, false, true) == default,
+            "a hidden or captured cursor gets one focus handoff without changing the cursor counter");
+        Check(mouse.Check(cover, true, false, final: true) == (true, false) && mouse.Check(cover, true, false) == default &&
+            Start().Check(original, true, true, final: true) == (true, false),
+            "commit clears a last target clip once and never asks for focus");
+
+        var desktop = new Rectangle(-1920, 0, 4480, 1440);
+        var game = new Rectangle(-1920, 0, 1920, 1080);
+        Check(NativeHelper.IsTargetClip(game, game, desktop) && NativeHelper.IsTargetClip(new(-1000, 400, 1, 1), game, desktop) &&
+            !NativeHelper.IsTargetClip(desktop, desktop, desktop) && !NativeHelper.IsTargetClip(new(20, 20, 40, 40), game, desktop),
+            "only a real clip inside the target counts, including a game on a negative-coordinate monitor");
     }
 
     private static void TestSettings()
@@ -302,22 +337,43 @@ internal static class Checks
 
     private sealed class TestOverlay(TargetApp app, Action resume) : OverlayForm(app, null, resume)
     {
+        internal bool CoverReadyAtHide { get; private set; }
+
+        protected override void WndProc(ref Message m)
+        {
+            // 两窗同一 UI 线程，在原窗收到隐藏通知时取样，不给延后的 WM_PAINT 补画机会。
+            const int WM_SHOWWINDOW = 0x0018;
+            if (m.Msg == WM_SHOWWINDOW && m.WParam == 0)
+            {
+                nint above = NativeHelper.GetWindow(m.HWnd, NativeHelper.GW_HWNDPREV);
+                CoverReadyAtHide = FromHandle(above) is OverlayForm { Committed: false, IsAnimating: false } cover &&
+                    cover.Bounds == Bounds && cover.Visible && !NativeHelper.GetUpdateRect(above, out _, false);
+            }
+            base.WndProc(ref m);
+        }
+
         public void Recreate() => RecreateHandle();
         public void Down(Point p, int clicks = 1) => OnMouseDown(new(MouseButtons.Left, clicks, p.X, p.Y, 0));
         public void MoveTo(Point p) => OnMouseMove(new(MouseButtons.Left, 0, p.X, p.Y, 0));
         public void Up(Point p) => OnMouseUp(new(MouseButtons.Left, 1, p.X, p.Y, 0));
         public void Cancel() => OnMouseCaptureChanged(EventArgs.Empty);
+        // 仅调用自建覆盖窗的鼠标处理函数，不移动光标、抢捕获或发送全局输入。
+        private static void Mouse(OverlayForm cover, string method, Point p) =>
+            typeof(OverlayForm).GetMethod(method, BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(cover, [new MouseEventArgs(MouseButtons.Left, 1, p.X, p.Y, 0)]);
+        public static void ClickBody(OverlayForm cover)
+        {
+            Mouse(cover, nameof(OnMouseDown), new(40, 40));
+            Mouse(cover, nameof(OnMouseUp), new(40, 40));
+        }
         public static Point Drag(OverlayForm cover)
         {
-            // 原生测试拿到的是真实覆盖窗。只调用它的鼠标处理函数，不移动光标、抢捕获或发送全局输入。
-            void Mouse(string method, Point p) => typeof(OverlayForm).GetMethod(method, BindingFlags.Instance | BindingFlags.NonPublic)!
-                .Invoke(cover, [new MouseEventArgs(MouseButtons.Left, 1, p.X, p.Y, 0)]);
             var start = new Point(40, 40);
             var delta = new Size(47, 29);
             var target = cover.Location + delta;
-            Mouse(nameof(OnMouseDown), start);
-            Mouse(nameof(OnMouseMove), start + delta);
-            Mouse(nameof(OnMouseUp), start);
+            Mouse(cover, nameof(OnMouseDown), start);
+            Mouse(cover, nameof(OnMouseMove), start + delta);
+            Mouse(cover, nameof(OnMouseUp), start);
             Check(cover.Location == target && !SystemInformation.VirtualScreen.IntersectsWith(cover.Bounds),
                 "the real cover follows a drag outside the virtual desktop");
             return target;
@@ -337,6 +393,17 @@ internal static class Checks
     private static bool OpaqueCover(nint handle) =>
         (NativeHelper.GetWindowLong(handle, NativeHelper.GWL_EXSTYLE) & 0x08080020) == NativeHelper.WS_EX_LAYERED &&
         NativeHelper.GetLayeredWindowAttributes(handle, out _, out byte alpha, out uint flags) && flags == 2 && alpha == 255;
+
+    private static bool CoversWindow(nint original, nint cover)
+    {
+        // HWND_TOP 只保证调用线程当时的插入意图；验证实际全局窗口链，含隐藏 IME 窗口。
+        for (int i = 0; i < 32 && original != 0; i++)
+        {
+            original = NativeHelper.GetWindow(original, NativeHelper.GW_HWNDPREV);
+            if (original == cover) return true;
+        }
+        return false;
+    }
 
     private static async Task TestOverlayInput(TrayHost host, TargetApp app, string settingsPath)
     {
@@ -403,9 +470,10 @@ internal static class Checks
         TestRim();
         TestAnimationStyles();
         TestBadges();
-        app.State = FreezeState.Manual;
+        app.State = FreezeState.Preparing;
+        overlay.StartRim();
         overlay.DrawToBitmap(bitmap, overlay.ClientRectangle);
-        Check(overlay.IsAnimating && overlay.HasRenderCache, "committed cover lights up its own buffered border");
+        Check(!overlay.Committed && overlay.IsAnimating && overlay.HasRenderCache, "the live preview animates before commit");
         FormStyle.RefreshMotion(new AppSettings { EnableAnimations = false });
         Check(!overlay.IsAnimating && !overlay.IsDisposed && !overlay.MotionEnabled && !overlay.HasRenderCache,
             "disabling motion releases the active timer and buffers");
@@ -424,6 +492,23 @@ internal static class Checks
         cancelled.Show();
         cancelled.FadeOrDispose(overlay.Handle, Environment.ProcessId);
         Check(cancelled.IsDisposed && !cancelled.IsAnimating, "uncommitted rollback cannot start a resume transition");
+
+        // 复用自己的屏外测试窗作为原窗，仅检查交接，不创建或冻结 Job。
+        using var preview = new WindowPreview(NativeHelper.Inspect(Environment.ProcessId)!, overlay.Handle, overlay.Bounds, false, false);
+        var cover = new WindowCover(preview, app, new AppSettings { EnableAnimations = false }, () => { });
+        try
+        {
+            var elapsed = Stopwatch.StartNew();
+            cover.ShowPreview();
+            Check(!cover.Hidden && !cover.ReadyToHide, "the static preview does not hide the original on its first paint");
+            await WaitUntil(() => cover.TryStartPreview() && cover.ReadyToHide, "the minimum static preview interval completed");
+            cover.FinishPreview();
+            Check(elapsed.ElapsedMilliseconds >= 500 && cover.CanHide, "static handoff waits at least half a second");
+            cover.HideOriginal();
+            await WaitUntil(() => cover.Hidden, "the offscreen test window received the hide request");
+            Check(overlay.CoverReadyAtHide, "the static cover is already painted in place above the original at WM_SHOWWINDOW hide");
+        }
+        finally { cover.Restore(false); }
     }
 
     private static void TestBadges()
@@ -861,6 +946,18 @@ internal static class Checks
             Check(File.Exists(beat) && target.Path == exe && NativeHelper.Snapshot().Roots(exe).Single() == target, "probe identity confirmed");
             var hwnd = child.MainWindowHandle;
             Check(hwnd != 0 && NativeHelper.IsWindowVisible(hwnd), "probe has a window");
+            async Task<OverlayForm> DuringEntry(Task request, bool animated)
+            {
+                await WaitUntil(() => request.IsCompleted || Application.OpenForms.OfType<OverlayForm>().Any(w =>
+                        !w.IsFading && w.IsAnimating == animated && CoversWindow(hwnd, w.Handle)),
+                    "freeze prepares a cover without blocking the host");
+                var cover = Application.OpenForms.OfType<OverlayForm>().Single(w => !w.IsFading);
+                Check(!request.IsCompleted && core.Busy && app.Busy && !app.IsFrozen && !cover.Committed &&
+                    cover.IsAnimating == animated && OpaqueCover(cover.Handle) && NativeHelper.IsWindowVisible(hwnd) &&
+                    CoversWindow(hwnd, cover.Handle),
+                    $"{(animated ? cover.AnimationStyle : "static")} cover precedes hiding and job suspension");
+                return cover;
+            }
             Console.WriteLine($"Windows animations: {NativeHelper.ClientAnimationsEnabled()}, remote session: {SystemInformation.TerminalServerSession}");
             var pending = core.FreezeAsync(app, expected: target.Key);
             core.RestoreAll();
@@ -887,20 +984,35 @@ internal static class Checks
             await tick;
             Check(!app.IsFrozen && NativeHelper.IsWindowVisible(hwnd), "foreground change during observation prevents freeze");
             foreground = Environment.ProcessId;
+            core.Settings.EnableAnimations = core.Settings.AlwaysAnimate = true;
+            time += 3000;
+            await core.TickAsync();
+            time += 31000;
+            var automatic = core.TickAsync();
+            var interrupted = await DuringEntry(automatic, true);
+            foreground = child.Id;
+            await automatic;
+            Check(!core.Busy && !app.IsFrozen && interrupted.IsDisposed && NativeHelper.IsWindowVisible(hwnd),
+                "returning to the app during auto-freeze cancels entry before hiding");
+            foreground = Environment.ProcessId;
             for (int i = 0; i < 4; i++)
             {
+                bool animated = i is 0 or 2;
                 core.Settings.BlurScreenshots = i == 1;
-                core.Settings.EnableAnimations = i == 0;
-                core.Settings.AlwaysAnimate = i == 0;
+                core.Settings.EnableAnimations = core.Settings.AlwaysAnimate = animated;
                 core.Settings.AnimationStyle = i == 0 ? AnimationStyles.LightRealm : AnimationStyles.Frost;
                 FormStyle.RefreshMotion(core.Settings);
-                Check(await core.FreezeAsync(app, expected: target.Key) && !NativeHelper.IsWindowVisible(hwnd), "native freeze and hide");
-                var overlay = Application.OpenForms.OfType<OverlayForm>().Single();
+                var started = Stopwatch.StartNew();
+                var freezing = core.FreezeAsync(app, expected: target.Key);
+                var overlay = await DuringEntry(freezing, animated);
                 nint handle = overlay.Handle;
-                Check(OpaqueCover(handle), "both motion and static covers are already opaque and accept input");
-                Check(overlay.Committed && overlay.MotionEnabled == FormStyle.AllowMotion(core.Settings) && overlay.AnimationStyle == core.Settings.AnimationStyle,
-                    "overlay follows commit, animation style and system motion policy");
-                Check(overlay.IsAnimating == (i == 0), $"real freeze respects motion setting ({overlay.MotionEnabled}, DPI {overlay.DeviceDpi})");
+                var earlier = File.GetLastWriteTimeUtc(beat);
+                await WaitUntil(() => File.GetLastWriteTimeUtc(beat) > earlier, "the probe heartbeat continues under the cover");
+                Check(!freezing.IsCompleted && NativeHelper.IsWindowVisible(hwnd), "the running original remains visible during entry");
+                Check(await freezing && !NativeHelper.IsWindowVisible(hwnd), "native freeze and hide");
+                Check(started.ElapsedMilliseconds >= 500 && overlay.Committed && !overlay.IsAnimating && overlay.Handle == handle &&
+                    overlay.MotionEnabled == FormStyle.AllowMotion(core.Settings) && overlay.AnimationStyle == core.Settings.AnimationStyle,
+                    $"entry finishes before commit without replay ({(animated ? overlay.AnimationStyle : "static")}, {started.ElapsedMilliseconds} ms)");
                 var size = overlay.ClientSize;
                 var expectedSize = i == 1 ? new Size((size.Width + 3) / 4, (size.Height + 3) / 4) : size;
                 Check(overlay.PreviewSize == expectedSize, $"live overlay retains expected bitmap dimensions: {expectedSize}");
@@ -915,7 +1027,6 @@ internal static class Checks
                 var stamp = File.GetLastWriteTimeUtc(beat);
                 await Task.Delay(240);
                 Check(stamp == File.GetLastWriteTimeUtc(beat), "probe heartbeat suspended");
-                if (i == 0) await WaitUntil(() => !overlay.IsAnimating, "rim light releases its timer while the job stays frozen");
                 File.Delete(shown); // 探针已冻结，不会读到上一轮显示记录。
                 var targetPoint = TestOverlay.Drag(overlay);
                 Check(app.IsFrozen && !NativeHelper.IsWindowVisible(hwnd), "dragging leaves the original hidden and frozen");
@@ -960,12 +1071,34 @@ internal static class Checks
             }
             core.Settings.EnableAnimations = core.Settings.AlwaysAnimate = true;
             core.Settings.AnimationStyle = AnimationStyles.LightRealm;
-            Check(await core.FreezeAsync(app, expected: target.Key), "start fast transition reversal");
+            var clicking = core.FreezeAsync(app, expected: target.Key);
+            var entering = await DuringEntry(clicking, true);
+            TestOverlay.ClickBody(entering);
+            Check(!await clicking && entering.IsDisposed && !entering.IsAnimating && !app.IsFrozen && !core.Busy &&
+                NativeHelper.IsWindowVisible(hwnd), "clicking during entry cancels without hiding, suspending or starting a fade");
+            core.Settings.EnableAnimations = false;
+            var closing = core.FreezeAsync(app, expected: target.Key);
+            var toClose = await DuringEntry(closing, false);
+            toClose.Close();
+            Check(!await closing && toClose.IsDisposed && !app.IsFrozen && !core.Busy && NativeHelper.IsWindowVisible(hwnd),
+                "closing a static preview leaves the running original visible");
+            var waiting = core.FreezeAsync(app, expected: target.Key);
+            var still = await DuringEntry(waiting, false);
+            Check(core.RestoreAll() && !await waiting && still.IsDisposed && !core.Busy && NativeHelper.IsWindowVisible(hwnd),
+                "restore-all cancels the static hold without a late freeze");
+            var moving = core.FreezeAsync(app, expected: target.Key);
+            var stale = await DuringEntry(moving, false);
+            var newLocation = stale.Location - new Size(35, 18);
+            Check(NativeHelper.SetWindowPos(hwnd, 0, newLocation.X, newLocation.Y, 0, 0,
+                NativeHelper.SWP_NOZORDER | NativeHelper.SWP_NOSIZE | NativeHelper.SWP_NOACTIVATE | NativeHelper.SWP_ASYNCWINDOWPOS),
+                "the probe accepts a move while its preview is still on screen");
+            Check(!await moving && stale.IsDisposed && !app.IsFrozen && !core.Busy && NativeHelper.IsWindowVisible(hwnd) &&
+                NativeHelper.GetWindowRect(hwnd, out var moved) && moved.Left == newLocation.X && moved.Top == newLocation.Y,
+                "a stale preview cannot hide or reposition an original that moved during entry");
+            core.Settings.EnableAnimations = true;
+            Check(await core.FreezeAsync(app, expected: target.Key), "freeze after cancelling entry");
             var first = Application.OpenForms.OfType<OverlayForm>().Single();
-            await Task.Delay(420);
-            var interrupted = RimLine(first);
-            Check(first.IsAnimating && core.Unfreeze(app) && first.IsFading, "resume can interrupt the edge animation");
-            Check(interrupted.SequenceEqual(RimLine(first)), "the first release frame matches the last painted phase");
+            Check(core.Unfreeze(app) && first.IsFading, "committed freeze still fades on resume");
             await WaitUntil(() => NativeHelper.IsWindowVisible(hwnd), "probe visible before quick refreeze");
             Check(await core.FreezeAsync(app, expected: target.Key) && first.IsDisposed &&
                 Application.OpenForms.OfType<OverlayForm>().Count() == 1, "refreeze retires the previous fading surface");
@@ -1009,10 +1142,20 @@ internal static class Checks
                 using var tray = new TrayHost(core, false);
                 using (var ui = await OpenShell(tray))
                 {
-                    await tray.HandleCommand(new(ShellAction.Freeze, app.ExePath));
+                    core.Settings.EnableAnimations = core.Settings.AlwaysAnimate = true;
+                    core.Settings.AnimationStyle = AnimationStyles.LightRealm;
+                    var started = Stopwatch.StartNew();
+                    var request = tray.HandleCommand(new(ShellAction.Freeze, app.ExePath));
+                    var cover = await DuringEntry(request, true);
                     var state = tray.Snapshot();
-                    Check(state.Apps.Single().Frozen && !NativeHelper.IsWindowVisible(hwnd), "tray command freezes only its tracked probe");
-                    var cover = Application.OpenForms.OfType<OverlayForm>().Single();
+                    state.Options.EnableAnimations = false;
+                    await tray.HandleCommand(new(ShellAction.Save, Options: state.Options, PreferenceRevision: state.PreferenceRevision + 1));
+                    Check(!cover.IsAnimating && !request.IsCompleted && NativeHelper.IsWindowVisible(hwnd),
+                        "disabling motion during entry stops playback but retains the static hold");
+                    await request;
+                    state = tray.Snapshot();
+                    Check(started.ElapsedMilliseconds >= 500 && state.Apps.Single().Frozen && !NativeHelper.IsWindowVisible(hwnd),
+                        "a motion-only settings change still lets the freeze commit after the minimum hold");
                     state.Options.EnableAnimations = true;
                     state.Options.AnimationStyle = AnimationStyles.LightRealm;
                     await tray.HandleCommand(new(ShellAction.Save, Options: state.Options, PreferenceRevision: state.PreferenceRevision + 1));
