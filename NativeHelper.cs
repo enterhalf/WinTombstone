@@ -108,16 +108,24 @@ namespace WinTombstone
                 var dc = g.GetHdc();
                 try
                 {
-                    const int halftone = 4;
+                    const int colorOnColor = 3, halftone = 4;
                     const uint srcCopy = 0x00CC0020;
-                    int mode = SetStretchBltMode(dc, halftone);
+                    // 等大截图直接复制像素，避免窄边重绘时仍对整窗做半色调处理。
+                    bool scaled = bounds.Width != w || bounds.Height != h;
+                    int mode = SetStretchBltMode(dc, scaled ? halftone : colorOnColor);
                     if (mode == 0) return false;
-                    bool restoreOrigin = SetBrushOrgEx(dc, 0, 0, out var origin);
-                    int copied = StretchDIBits(dc, bounds.X, bounds.Y, bounds.Width, bounds.Height, 0, 0, w, h,
-                        pixels.Scan0, new(w, h), 0, srcCopy);
-                    SetStretchBltMode(dc, mode);
-                    if (restoreOrigin) SetBrushOrgEx(dc, origin.X, origin.Y, out _);
-                    return copied > 0;
+                    Point origin = default;
+                    bool restoreOrigin = scaled && SetBrushOrgEx(dc, 0, 0, out origin);
+                    try
+                    {
+                        return StretchDIBits(dc, bounds.X, bounds.Y, bounds.Width, bounds.Height, 0, 0, w, h,
+                            pixels.Scan0, new(w, h), 0, srcCopy) > 0;
+                    }
+                    finally
+                    {
+                        SetStretchBltMode(dc, mode);
+                        if (restoreOrigin) SetBrushOrgEx(dc, origin.X, origin.Y, out _);
+                    }
                 }
                 finally { g.ReleaseHdc(dc); }
             }
@@ -160,6 +168,8 @@ namespace WinTombstone
 
         public const int SW_HIDE = 0;
         public const int SW_SHOW = 5;
+        public const int SW_SHOWMINNOACTIVE = 7;
+        public const int SW_SHOWNA = 8;
         public const int SW_RESTORE = 9;
 
         [StructLayout(LayoutKind.Sequential)]

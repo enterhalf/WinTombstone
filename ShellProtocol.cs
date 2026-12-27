@@ -1,5 +1,11 @@
 namespace WinTombstone;
 
+public static class AnimationStyles
+{
+    public const string LightRealm = "LightRealm";
+    public const string Frost = "Frost";
+}
+
 public class Preferences
 {
     public int HotkeyModifier { get; set; } = 2;
@@ -8,6 +14,7 @@ public class Preferences
     public bool BlurScreenshots { get; set; }
     public bool EnableAnimations { get; set; } = true;
     public bool AlwaysAnimate { get; set; }
+    public string AnimationStyle { get; set; } = AnimationStyles.LightRealm;
     public string Theme { get; set; } = "System";
     public string Language { get; set; } = "CN";
     public List<string> Blacklist { get; set; } = [];
@@ -24,7 +31,10 @@ public class Preferences
         FreezeChildProcesses = source.FreezeChildProcesses;
         BlurScreenshots = source.BlurScreenshots;
         EnableAnimations = source.EnableAnimations;
-        AlwaysAnimate = EnableAnimations && source.AlwaysAnimate;
+        // 关闭动效只影响播放，不清除用户选过的样式和系统策略。
+        AlwaysAnimate = source.AlwaysAnimate;
+        // 旧版已移除的样式和未知键均回到默认样式，保留开关和播放策略。
+        AnimationStyle = source.AnimationStyle == AnimationStyles.Frost ? AnimationStyles.Frost : AnimationStyles.LightRealm;
         Blacklist = CleanNames(source.Blacklist);
         var linked = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
         foreach (var (name, apps) in source.LinkedApps ?? [])
@@ -47,11 +57,12 @@ internal sealed record AppRow(string Path, string Name, FreezeState State, bool 
 }
 
 internal enum ShellAction { Add, Freeze, Resume, ResumeAll, Remove, Automatic, Timeout, Move, Save, Ready }
+// 偏好版本只在宿主和界面之间往返，不写入配置。Saved 确认已应用，不代表切换页面或已落盘。
 internal sealed record ShellCommand(ShellAction Action, string? Path = null, int Value = 0,
-    string? Destination = null, Preferences? Options = null);
+    string? Destination = null, Preferences? Options = null, long PreferenceRevision = 0);
 internal enum ShellPage { None, Home, Settings, Saved }
 internal sealed record ShellSnapshot(Preferences Options, AppRow[] Apps, string[] Protected, bool SystemMotion,
-    bool ShortcutReady, ShellPage Page = ShellPage.None, string? Error = null)
+    bool ShortcutReady, ShellPage Page = ShellPage.None, string? Error = null, long PreferenceRevision = 0)
 {
     public bool Motion => Options.MotionAllowed(SystemMotion);
 }

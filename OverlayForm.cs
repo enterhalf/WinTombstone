@@ -1,5 +1,6 @@
 using System;
 using System.Drawing;
+using System.Drawing.Imaging;
 using System.IO;
 using System.Windows.Forms;
 
@@ -10,6 +11,8 @@ namespace WinTombstone
         private TargetApp _targetApp;
         private readonly Action _unfreezeCallback;
         private readonly Bitmap? _screenshot;
+        private BufferedGraphicsContext? _paintContext;
+        private Bitmap? _scaledPreview;
         [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
         internal bool MotionEnabled { get; set; }
         internal bool Committed { get; private set; }
@@ -19,25 +22,31 @@ namespace WinTombstone
         private enum Gesture { None, Resume, Toggle, Drag }
         private Gesture _gesture;
         private Rectangle? _visibleFrame;
-        private Rectangle Frame => _visibleFrame ?? ClientRectangle;
+        private Rectangle Frame => _visibleFrame is { } visible ? Rectangle.Intersect(visible, ClientRectangle) : ClientRectangle;
 
         private readonly bool _blurred;
+        private readonly string? _windowExePath;
+        private string _appName = "";
         private Icon? _appIcon;
         private readonly Font _statusFont = new("Segoe UI", 10, FontStyle.Regular);
 
         protected override bool ShowWithoutActivation => true;
 
-        public OverlayForm(TargetApp app, Bitmap? screenshot, Action unfreezeCallback, bool blurred = false)
+        public OverlayForm(TargetApp app, Bitmap? screenshot, Action unfreezeCallback, bool blurred = false,
+            string? windowExePath = null)
         {
             InitializeComponent();
             _targetApp = app;
+            _windowExePath = string.IsNullOrWhiteSpace(windowExePath) ? null : windowExePath;
             _screenshot = screenshot;
-            _blurred = blurred && screenshot != null;
+            // 截图超时或最小化时也按本次冻结的预览模式显示角标。
+            _blurred = blurred;
             _targetApp.PropertyChanged += TargetChanged;
             _unfreezeCallback = unfreezeCallback;
 
-            // 背景由截图完整覆盖，不再另建与屏幕等大的双缓冲区。
-            SetStyle(ControlStyles.Opaque | ControlStyles.AllPaintingInWmPaint | ControlStyles.StandardDoubleClick, true);
+            // 不单独擦除背景，整帧由 OnPaint 一次提交。
+            SetStyle(ControlStyles.Opaque | ControlStyles.AllPaintingInWmPaint | ControlStyles.ResizeRedraw |
+                ControlStyles.StandardDoubleClick, true);
             Cursor = Cursors.Hand;
             UpdateIdentity();
         }
@@ -49,7 +58,8 @@ namespace WinTombstone
             _targetApp = owner;
             _targetApp.PropertyChanged += TargetChanged;
             _gesture = Gesture.None;
-            UpdateIdentity();
+            // 共享窗口移交时只切换操作对象。未提供窗口路径的旧调用仍由所有者提供身份。
+            if (_windowExePath == null) UpdateIdentity();
             Invalidate();
         }
 
@@ -60,8 +70,8 @@ namespace WinTombstone
                 Committed = true;
                 StartRim();
             }
-            if (e.PropertyName != nameof(TargetApp.AutoFreeze)) return;
-            Invalidate(ToggleBounds);
+            if (e.PropertyName == nameof(TargetApp.AutoFreeze) && ToggleBounds is { IsEmpty: false } toggle)
+                Invalidate(toggle);
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)
@@ -76,16 +86,21 @@ namespace WinTombstone
 
         private void UpdateIdentity()
         {
-            string path = _targetApp.ExePath;
-            Text = string.IsNullOrWhiteSpace(_targetApp.AppName) ? Path.GetFileNameWithoutExtension(path) : _targetApp.AppName;
+            // 主程序保留白名单名称；子进程和关联程序取窗口自身的文件名及图标。
+            string path = _windowExePath ?? _targetApp.ExePath;
+            string? name = StringComparer.OrdinalIgnoreCase.Equals(path, _targetApp.ExePath) ? _targetApp.AppName?.Trim() : null;
+            if (string.IsNullOrEmpty(name)) name = Path.GetFileNameWithoutExtension(path)?.Trim();
+            _appName = string.IsNullOrEmpty(name) ? Localization.Get("FreezeState") : name;
+            Text = _appName;
             Icon? next = null;
             try
             {
-                if (File.Exists(path)) next = Icon.ExtractAssociatedIcon(path);
+                if (File.Exists(path))
+                    next = Icon.ExtractIcon(path, 0, LogicalToDeviceUnits(32)) ?? Icon.ExtractAssociatedIcon(path);
             }
             catch (Exception ex) { System.Diagnostics.Trace.TraceWarning(ex.Message); }
 
-            // 任务栏和两个角标共用同一个图标。仅在更换所有者时提取，系统后备图标不归我们释放。
+            // 任务栏和两个角标共用同一个图标，系统后备图标不归我们释放。
             Icon = next ?? SystemIcons.Application;
             _appIcon?.Dispose();
             _appIcon = next;
@@ -101,25 +116,86 @@ namespace WinTombstone
             _visibleFrame = frame;
         }
 
-        protected override void OnPaint(PaintEventArgs e) => PaintOverlay(e.Graphics, _rimProgress);
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var client = ClientRectangle;
+            if (client.Width <= 0 || client.Height <= 0) return;
+
+            // 私有上下文复用整窗 DIB，每次只借出绑定本次 WM_PAINT 的 Graphics。
+            // PaintPreview 直接取 HDC，所以始终在原点重画完整底图，只在最后提交时由窗口 DC 裁剪。
+            var context = _paintContext ??= new BufferedGraphicsContext { MaximumBuffer = client.Size };
+            try
+            {
+                using var buffer = context.Allocate(e.Graphics, client);
+                // 窗口先于冻结提交显示，不能先画满光界力再从零展开。
+                float progress = !Committed && ShowRealm ? 0 : _rimProgress;
+                PaintOverlay(buffer.Graphics, progress);
+                buffer.Render();
+                if (!IsFading) _lastRealmProgress = ShowRealm ? progress : 0;
+            }
+            finally
+            {
+                // 首次显示、收尾帧和静止重绘也走双缓冲，但不常驻整窗像素。
+                if (!IsAnimating) ReleasePaintBuffers();
+            }
+        }
+
+        protected override void OnClientSizeChanged(EventArgs e)
+        {
+            ReleasePaintBuffers();
+            base.OnClientSizeChanged(e);
+        }
+
+        internal bool HasRenderCache => _paintContext != null || _scaledPreview != null || _radiance != null;
+
+        private void ReleasePaintBuffers()
+        {
+            _radiance?.Dispose();
+            _radiance = null;
+            _paintContext?.Dispose();
+            _paintContext = null;
+            _scaledPreview?.Dispose();
+            _scaledPreview = null;
+        }
+
+        private Bitmap PreviewForFrame(Bitmap image, Rectangle client)
+        {
+            if (!IsAnimating || image.Size == client.Size) return image;
+            if (_scaledPreview != null) return _scaledPreview;
+
+            // 模糊小图只放大一次。缓存不含边光和角标，每帧从干净的不透明底图开始。
+            var scaled = new Bitmap(client.Width, client.Height, PixelFormat.Format32bppRgb);
+            try
+            {
+                using (var g = Graphics.FromImage(scaled)) PreviewImage.Draw(g, image, client);
+                return _scaledPreview = scaled;
+            }
+            catch { scaled.Dispose(); throw; }
+        }
 
         internal void PaintOverlay(Graphics g, float progress)
         {
             var frame = Frame;
-            if (frame.Width <= 0 || frame.Height <= 0) return;
+            if (frame.Width <= 0 || frame.Height <= 0) { g.Clear(BackColor); return; }
             if (_screenshot == null)
             {
                 g.Clear(Color.FromArgb(20, 39, 73));
-                if (ClientSize.Height >= LogicalToDeviceUnits(148))
+                if (frame.Height >= LogicalToDeviceUnits(148))
                 {
-                    var center = new Rectangle(0, 0, ClientSize.Width, ClientSize.Height);
-                    TextRenderer.DrawText(g, Text + "   ·   " + Localization.Get("FrozenBadge"), _statusFont, center,
-                        Color.AliceBlue, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                    TextRenderer.DrawText(g, _appName + "   ·   " + Localization.Get("FrozenBadge"), _statusFont, frame,
+                        Color.AliceBlue, LabelFlags | TextFormatFlags.HorizontalCenter);
                 }
             }
-            else PreviewImage.Draw(g, _screenshot, ClientRectangle);
+            else
+            {
+                var client = ClientRectangle;
+                var image = PreviewForFrame(_screenshot, client);
+                // 原生复制失败时 GDI+ 会混合透明像素，不能让它们透出旧帧。
+                if (image.PixelFormat != PixelFormat.Format32bppRgb) g.Clear(BackColor);
+                PreviewImage.Draw(g, image, client);
+            }
 
-            FrostRim.Draw(g, frame, DeviceDpi, progress, IsFading);
+            DrawRim(g, frame, progress);
             PaintBadges(g);
         }
 

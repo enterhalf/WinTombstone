@@ -12,21 +12,44 @@ internal static class FrostRim
     internal static int Depth(Rectangle frame, int dpi) =>
         Math.Min((int)Math.Round(22 * dpi / 96d), Math.Min(frame.Width, frame.Height) / 6);
 
+    internal static int Stroke(Rectangle frame, int dpi) =>
+        Math.Min((int)Math.Round(2 * dpi / 96d), Math.Min(frame.Width, frame.Height) / 2);
+
+    internal static int DrawOutline(Graphics g, Rectangle frame, int dpi, Color? tint = null)
+    {
+        int stroke = Stroke(frame, dpi);
+        // 冰蓝和关闭保留原蓝边，光界力使用与折射材质相配的银蓝边。
+        const ButtonBorderStyle solid = ButtonBorderStyle.Solid;
+        var color = tint ?? Color.FromArgb(21, 140, 232);
+        if (stroke <= 0)
+        {
+            if (Math.Min(frame.Width, frame.Height) == 1)
+            {
+                using var brush = new SolidBrush(color);
+                g.FillRectangle(brush, frame);
+            }
+            return 0;
+        }
+        ControlPaint.DrawBorder(g, frame, color, stroke, solid, color, stroke, solid,
+            color, stroke, solid, color, stroke, solid);
+        return stroke;
+    }
+
     internal static void Draw(Graphics g, Rectangle frame, int dpi, float progress, bool releasing)
     {
-        int stroke = Math.Min((int)Math.Round(2 * dpi / 96d), Math.Min(frame.Width, frame.Height) / 2);
-        if (stroke <= 0) return;
-        // 始终留一条饱和蓝色的外轮廓。即使高光最亮时，在浅色窗口上也能分辨边界。
-        const ButtonBorderStyle solid = ButtonBorderStyle.Solid;
-        var blue = Color.FromArgb(21, 140, 232);
-        ControlPaint.DrawBorder(g, frame, blue, stroke, solid, blue, stroke, solid,
-            blue, stroke, solid, blue, stroke, solid);
-
+        int stroke = DrawOutline(g, frame, dpi);
         int depth = Depth(frame, dpi);
-        if (depth <= stroke || (!releasing && progress >= 1)) return;
-        // 光晕在内侧衰减至透明；外侧保留一像素深色轮廓，不覆盖桌面或窗口正文。
-        var inset = Rectangle.Inflate(frame, -1, -1);
+        if (stroke <= 0 || depth <= stroke || (!releasing && progress >= 1)) return;
         using var strip = LightStrip(stroke - 1, depth - 1, progress, releasing);
+        DrawStrip(g, frame, depth, strip);
+    }
+
+    // 保留一像素外沿。冰蓝复用单张纹理；折射则每边写入自己的截图像素，四角按对角线划分。
+    internal static void DrawStrip(Graphics g, Rectangle frame, int depth, Bitmap strip,
+        Action<int, int>? prepareEdge = null)
+    {
+        var inset = Rectangle.Inflate(frame, -1, -1);
+        int height = depth - 1;
         var state = g.Save();
         try
         {
@@ -38,12 +61,30 @@ internal static class FrostRim
             for (int i = 0; i < 4; i++)
             {
                 int width = i % 2 == 0 ? inset.Width : inset.Height;
-                g.DrawImage(strip, new Rectangle(0, 0, width, strip.Height), 0, 0, strip.Width, strip.Height, GraphicsUnit.Pixel, edges);
+                GraphicsState? sector = null;
+                if (prepareEdge != null)
+                {
+                    prepareEdge(i, width);
+                    sector = g.Save();
+                    using var clip = new GraphicsPath();
+                    ReadOnlySpan<Point> points = [new(0, 0), new(width, 0), new(width - height, height), new(height, height)];
+                    clip.AddPolygon(points);
+                    g.SetClip(clip, CombineMode.Intersect);
+                }
+                g.DrawImage(strip, new Rectangle(0, 0, width, height), 0, 0, strip.Width, strip.Height, GraphicsUnit.Pixel, edges);
+                if (sector != null) g.Restore(sector);
                 g.TranslateTransform(width, 0);
                 g.RotateTransform(90);
             }
         }
         finally { g.Restore(state); }
+    }
+
+    internal static void Upload(Bitmap strip, int[] pixels)
+    {
+        var data = strip.LockBits(new(0, 0, strip.Width, strip.Height), ImageLockMode.WriteOnly, strip.PixelFormat);
+        try { Marshal.Copy(pixels, 0, data.Scan0, data.Width * data.Height); }
+        finally { strip.UnlockBits(data); }
     }
 
     // 只计算一个窄条的像素，不随截图面积分配整窗缓冲。四角先亮，亮点沿边缘相向而行；
@@ -78,16 +119,14 @@ internal static class FrostRim
                     pixels[y * Samples + x] = pixels[(y + 1) * Samples - 1 - x] = color;
                 }
             }
-            var data = strip.LockBits(new(0, 0, Samples, depth), ImageLockMode.WriteOnly, strip.PixelFormat);
-            try { Marshal.Copy(pixels, 0, data.Scan0, Samples * depth); }
-            finally { strip.UnlockBits(data); }
+            Upload(strip, pixels);
             return strip;
         }
         catch { strip.Dispose(); throw; }
         finally { ArrayPool<int>.Shared.Return(pixels); }
     }
 
-    private static float Smooth(float value)
+    internal static float Smooth(float value)
     {
         float t = Math.Clamp(value, 0, 1);
         return t * t * (3 - 2 * t);

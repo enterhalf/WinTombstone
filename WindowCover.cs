@@ -4,12 +4,13 @@ using System.Runtime.InteropServices;
 
 namespace WinTombstone;
 
-internal sealed class WindowPreview(ProcessKey key, nint handle, Rectangle bounds, bool minimized, bool blur) : IDisposable
+internal sealed class WindowPreview(ProcessTarget target, nint handle, Rectangle bounds, bool minimized, bool blur) : IDisposable
 {
     // PrintWindow 可能一直等待目标程序。限制后台调用数量，超时后使用占位图；
     // HDC、位图始终由执行 PrintWindow 的线程持有到调用真正结束。
     private static readonly SemaphoreSlim CaptureSlots = new(2, 2);
-    public ProcessKey Key { get; } = key;
+    public ProcessKey Key => target.Key;
+    public string ExePath => target.Path;
     public nint Handle { get; } = handle;
     public Rectangle Bounds { get; } = bounds;
     public bool Minimized { get; } = minimized;
@@ -20,12 +21,13 @@ internal sealed class WindowPreview(ProcessKey key, nint handle, Rectangle bound
 
     public static async Task<List<WindowPreview>> PrepareAsync(IEnumerable<ProcessTarget> processes, bool blur, CancellationToken token)
     {
-        var keys = processes.ToDictionary(p => p.Key.Pid, p => p.Key);
+        // 窗口和冻结发起者可能属于不同程序，沿用同一份进程快照中的标识和路径。
+        var targets = processes.ToDictionary(p => p.Key.Pid);
         var result = new List<WindowPreview>();
-        if (keys.Count == 0) return result;
+        if (targets.Count == 0) return result;
         try
         {
-            foreach (var (pid, hwnd) in NativeHelper.TaskbarWindows([.. keys.Keys]))
+            foreach (var (pid, hwnd) in NativeHelper.TaskbarWindows([.. targets.Keys]))
             {
                 token.ThrowIfCancellationRequested();
                 bool minimized = NativeHelper.IsIconic(hwnd);
@@ -38,7 +40,7 @@ internal sealed class WindowPreview(ProcessKey key, nint handle, Rectangle bound
                 }
                 else if (!NativeHelper.GetWindowRect(hwnd, out rect)) continue;
                 if (rect.Width <= 0 || rect.Height <= 0) continue;
-                result.Add(new(keys[pid], hwnd, new(rect.Left, rect.Top, rect.Width, rect.Height), minimized, blur));
+                result.Add(new(targets[pid], hwnd, new(rect.Left, rect.Top, rect.Width, rect.Height), minimized, blur));
             }
             using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
             budget.CancelAfter(750);
@@ -114,7 +116,7 @@ internal sealed class WindowCover : IWindowCover
         var image = preview.TakeImage();
         try
         {
-            _overlay = new OverlayForm(owner, image, resume, preview.Blurred);
+            _overlay = new OverlayForm(owner, image, resume, preview.Blurred, windowExePath: preview.ExePath);
             FormStyle.BindMotion(_overlay, settings);
         }
         catch { image?.Dispose(); throw; }
@@ -141,16 +143,27 @@ internal sealed class WindowCover : IWindowCover
             throw new InvalidOperationException(Localization.Get("WindowError"));
     }
 
+    private bool RequestShow(bool activate)
+    {
+        if (_preview.Minimized)
+            return NativeHelper.ShowWindowAsync(Original, activate ? NativeHelper.SW_RESTORE : NativeHelper.SW_SHOWMINNOACTIVE);
+
+        var location = _overlay.Location;
+        if (_overlay.WindowState != FormWindowState.Normal || location == _preview.Bounds.Location)
+            return NativeHelper.ShowWindowAsync(Original, NativeHelper.SW_SHOWNA);
+
+        // 分开投递显示和移动会让原窗先在旧位置露出一帧。用同一次请求提交墓碑的屏幕坐标和显示标志。
+        return NativeHelper.SetWindowPos(Original, 0, location.X, location.Y, 0, 0,
+            NativeHelper.SWP_SHOWWINDOW | NativeHelper.SWP_ASYNCWINDOWPOS | NativeHelper.SWP_NOSIZE |
+            NativeHelper.SWP_NOZORDER | NativeHelper.SWP_NOACTIVATE);
+    }
+
     public void Restore(bool activate)
     {
         if (_hideRequested && SameWindow)
         {
-            var show = _preview.Minimized ? (activate ? NativeHelper.SW_RESTORE : 7) : 8; // SW_SHOWMINNOACTIVE / SW_SHOWNA
-            if (!NativeHelper.ShowWindowAsync(Original, show) && Hidden)
+            if (!RequestShow(activate) && Hidden)
                 throw new InvalidOperationException(Localization.Get("WindowError"));
-            if (!_preview.Minimized && _overlay.WindowState == FormWindowState.Normal && _overlay.Location != _preview.Bounds.Location)
-                NativeHelper.SetWindowPos(Original, 0, _overlay.Left, _overlay.Top, 0, 0,
-                    NativeHelper.SWP_NOSIZE | NativeHelper.SWP_NOZORDER | NativeHelper.SWP_NOACTIVATE | NativeHelper.SWP_ASYNCWINDOWPOS);
             if (activate) NativeHelper.SetForegroundWindow(Original);
             if (!_preview.Minimized)
             {

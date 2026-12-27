@@ -16,6 +16,7 @@ internal sealed class TrayHost : Form
     private ShellConnection? _shell;
     private Icon? _icon;
     private int _hotkey;
+    private long _preferenceRevision;
     private bool _released, _pending, _exiting;
     internal bool Monitoring => _timer.Enabled;
     internal int? ShellPid => _shell?.Pid;
@@ -117,7 +118,12 @@ internal sealed class TrayHost : Form
         if (_released || _exiting) return;
         try
         {
-            if (_shell?.Exited == true) { _shell.Dispose(); _shell = null; }
+            if (_shell?.Exited == true)
+            {
+                // 子进程退出不等于已读完 stdout。Closed 排在最后一条命令后，等它处理完再给新界面发快照。
+                _shell.Closed += _ => Open(page, executable, hidden);
+                return;
+            }
             if (_shell == null)
             {
                 ShellReady = false;
@@ -146,7 +152,8 @@ internal sealed class TrayHost : Form
         var prefs = new Preferences();
         prefs.ApplyPreferences(_core.Settings);
         return new(prefs, _core.Settings.Whitelist.Select(a => new AppRow(a.ExePath, a.AppName, a.State, a.AutoFreeze, a.TimeoutSeconds)).ToArray(),
-            CoreManager.SystemBlacklist.Order(StringComparer.OrdinalIgnoreCase).ToArray(), FormStyle.SystemMotion, _hotkey != 0, page, error);
+            CoreManager.SystemBlacklist.Order(StringComparer.OrdinalIgnoreCase).ToArray(), FormStyle.SystemMotion, _hotkey != 0, page, error,
+            _preferenceRevision);
     }
 
     private void Send(ShellPage page = ShellPage.None, string? error = null) => _shell?.Post(Snapshot(page, error));
@@ -184,16 +191,24 @@ internal sealed class TrayHost : Form
             case ShellAction.Ready: ShellReady = true; return;
             case ShellAction.ResumeAll: _core.RestoreAll(); return;
             case ShellAction.Save:
-                if (command.Options == null) return;
+                if (command.Options == null || (command.PreferenceRevision != 0 && command.PreferenceRevision <= _preferenceRevision)) return;
                 var prefs = new Preferences();
                 prefs.ApplyPreferences(command.Options);
-                if (!Register(prefs)) { Error(Get("HotkeyError")); return; }
+                bool registered = Register(prefs);
+                if (!registered)
+                {
+                    // Register 先试新组合再释放旧组合。冲突只回退这两个字段，不能丢掉同批其他更改。
+                    prefs.HotkeyModifier = _core.Settings.HotkeyModifier;
+                    prefs.HotkeyKey = _core.Settings.HotkeyKey;
+                }
+                bool languageChanged = prefs.Language != _core.Settings.Language;
                 _core.Settings.ApplyPreferences(prefs);
+                _preferenceRevision = command.PreferenceRevision == 0 ? _preferenceRevision + 1 : command.PreferenceRevision;
                 _core.PreferencesChanged();
                 UpdateTimer();
                 FormStyle.RefreshMotion(_core.Settings);
-                UpdateMenu();
-                Send(ShellPage.Saved);
+                if (languageChanged) UpdateMenu();
+                Send(ShellPage.Saved, registered ? null : _hotkey == 0 ? "HotkeyError" : "HotkeyConflict");
                 return;
             case ShellAction.Add:
                 using (var dialog = new OpenFileDialog { Filter = Get("ExeFilter"), Multiselect = true, RestoreDirectory = true })

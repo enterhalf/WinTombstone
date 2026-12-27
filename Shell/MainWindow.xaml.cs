@@ -18,6 +18,8 @@ public sealed partial class MainWindow : Window
     private readonly bool _offscreen;
     private readonly nint _handle;
     private ShellSnapshot _state = null!;
+    private readonly Preferences _preferences = new();
+    private long _preferenceRevision;
     private AppRow[] _rows = [];
     private int _filter;
     private bool _closed, _dialog;
@@ -72,11 +74,41 @@ public sealed partial class MainWindow : Window
     internal void Apply(ShellSnapshot state)
     {
         if (_closed) return;
+        // 区分宿主已经确认的版本和界面已发送的版本。等待确认期间仍可接收应用行、系统策略等更新。
+        if (_state != null && state.PreferenceRevision < _state.PreferenceRevision) return;
+        if (state.Page == ShellPage.Saved && state.PreferenceRevision < _preferenceRevision) return;
         bool first = _state == null;
-        _state = state;
+        bool newer = state.PreferenceRevision > _preferenceRevision;
+        if (first || newer || state.Page == ShellPage.Saved)
+        {
+            _preferenceRevision = state.PreferenceRevision;
+            // 控件始终引用同一份偏好，返回首页再进设置也不会读到旧值。
+            _preferences.ApplyPreferences(state.Options);
+        }
+        _state = state with { Options = _preferences };
+        RefreshView(newer);
+        if (state.Page == ShellPage.Settings) ShowSettings();
+        if (state.Error != null) Warn(state.Error);
+        else if (first && !state.ShortcutReady) Warn("HotkeyError");
+        if (first)
+        {
+            UpdateTitleBar();
+            if (_offscreen) { AppWindow.IsShownInSwitchers = false; AppWindow.Show(false); }
+            else Activate();
+            Animate(_category < 0 ? Home : SettingsPanel);
+            DispatcherQueue.TryEnqueue(() => Send(new(ShellAction.Ready)));
+        }
+        else if (!_offscreen && state.Page is ShellPage.Home or ShellPage.Settings) Activate();
+    }
+
+    private void RefreshView(bool reloadSettings = false)
+    {
+        var state = _state;
+        bool languageChanged = CurrentLanguage != state.Options.Language;
         CurrentLanguage = state.Options.Language;
         Root.Language = CurrentLanguage == "EN" ? "en-US" : "zh-CN";
-        SetTheme(_draft?.Theme ?? state.Options.Theme);
+        if (languageChanged && Alert.IsOpen && Alert.Tag is string message) Alert.Message = Get(message);
+        SetTheme(state.Options.Theme);
         NativeHelper.SetWindowMotion(_handle, state.Motion);
         if (!state.Motion) { Animate(Home); Animate(SettingsPanel); Animate(OptionBody); Animate(Cards); }
         SettingsCaption.Text = SettingsHeading.Text = Get("Settings");
@@ -89,8 +121,7 @@ public sealed partial class MainWindow : Window
         ShowAll.Content = Get("AllHint");
         Tip(HelpButton, Get("Guide"));
         Tip(BackButton, Get("Back"));
-        CancelButton.Content = Get("Cancel");
-        SaveButton.Content = Get("BtnSave");
+        AutoSaveHint.Text = Get("AutoSaveHint");
         var frozen = state.Apps.Count(a => a.Frozen);
         Summary.Text = string.Format(Get("Count"), state.Apps.Length, frozen);
         ResumeAll.IsEnabled = frozen != 0 || state.Apps.Any(a => a.State == FreezeState.Preparing);
@@ -98,22 +129,13 @@ public sealed partial class MainWindow : Window
         _filters[1].Content = $"{Get("FreezeState")}  {frozen}";
         _filters[2].Content = $"{Get("Automatic")}  {state.Apps.Count(a => a.Automatic)}";
         RefreshRows();
-        if (state.Page == ShellPage.Settings && _draft == null) BeginEdit();
-        if (state.Page == ShellPage.Saved) { Alert.IsOpen = false; EndEdit(); }
-        if (state.Error != null) { Warn(state.Error); SaveButton.IsEnabled = CancelButton.IsEnabled = BackButton.IsEnabled = true; }
-        else if (first && !state.ShortcutReady) Warn(Get("HotkeyError"));
-        if (first)
-        {
-            UpdateTitleBar();
-            if (_offscreen) { AppWindow.IsShownInSwitchers = false; AppWindow.Show(false); }
-            else Activate();
-            Animate(_draft == null ? Home : SettingsPanel);
-            DispatcherQueue.TryEnqueue(() => Send(new(ShellAction.Ready)));
-        }
-        else if (!_offscreen && state.Page is ShellPage.Home or ShellPage.Settings) Activate();
+        // 普通回执只更新快捷键或播放状态，避免清空规则输入框或打断用户操作。
+        if ((languageChanged || reloadSettings) && _category >= 0) RenderCategory();
+        else _refreshDetails?.Invoke();
     }
 
-    private void Warn(string text) { Alert.Message = text; Alert.IsOpen = true; }
+    // 设置提示使用资源键以便切换语言；包含系统错误详情的宿主消息由 Get 原样返回。
+    private void Warn(string message) { Alert.Tag = message; Alert.Message = Get(message); Alert.IsOpen = true; }
     internal static void Tip(FrameworkElement element, string text)
     {
         ToolTipService.SetToolTip(element, text);
@@ -131,7 +153,7 @@ public sealed partial class MainWindow : Window
         var visual = ElementCompositionPreview.GetElementVisual(panel);
         visual.StopAnimation("Opacity");
         visual.Opacity = 1;
-        if (!(_draft?.MotionAllowed(_state.SystemMotion) ?? _state.Motion)) return;
+        if (!_state.Motion) return;
         using var fade = visual.Compositor.CreateScalarKeyFrameAnimation();
         fade.InsertKeyFrame(0, .18f);
         fade.InsertKeyFrame(1, 1);
@@ -146,7 +168,7 @@ public sealed partial class MainWindow : Window
     }
     private void AddClick(object sender, RoutedEventArgs e) { SelectFilter(0); Send(new(ShellAction.Add)); }
     private void ResumeAllClick(object sender, RoutedEventArgs e) => Send(new(ShellAction.ResumeAll));
-    private void SettingsClick(object sender, RoutedEventArgs e) => BeginEdit();
+    private void SettingsClick(object sender, RoutedEventArgs e) => ShowSettings();
     private void ClearFilter(object sender, RoutedEventArgs e) => SelectFilter(0);
     private void SelectFilter(int index)
     {

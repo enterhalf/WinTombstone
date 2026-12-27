@@ -86,19 +86,16 @@
         <TextBlock x:Name="TrayHint" Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="12"/>
       </StackPanel>
     </Grid>
-    <Grid Grid.Row="2" x:Name="SettingsPanel" Visibility="Collapsed" Margin="24,8,24,0" RowDefinitions="Auto,Auto,*,Auto">
-      <Grid ColumnDefinitions="Auto,*" Margin="0,0,0,12">
-        <Button x:Name="BackButton" Style="{StaticResource Bare}" Click="CancelClick"><FontIcon Glyph="&#xE72B;" FontSize="17"/></Button>
+    <Grid Grid.Row="2" x:Name="SettingsPanel" Visibility="Collapsed" Margin="24,8,24,12" RowDefinitions="Auto,Auto,*">
+      <Grid ColumnDefinitions="Auto,*,Auto" Margin="0,0,0,12">
+        <Button x:Name="BackButton" Style="{StaticResource Bare}" Click="BackClick"><FontIcon Glyph="&#xE72B;" FontSize="17"/></Button>
         <TextBlock Grid.Column="1" x:Name="SettingsHeading" Margin="10,0,0,0" FontSize="26" FontWeight="SemiBold"/>
+        <TextBlock Grid.Column="2" x:Name="AutoSaveHint" Style="{StaticResource Subtext}" VerticalAlignment="Center"/>
       </Grid>
       <StackPanel x:Name="Categories" Grid.Row="1" Orientation="Horizontal" Spacing="5" Margin="0,0,0,16"/>
       <ScrollViewer Grid.Row="2" x:Name="OptionsScroll" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled">
         <StackPanel x:Name="OptionBody" Spacing="10" Padding="0,0,0,4"/>
       </ScrollViewer>
-      <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="10" Padding="0,15,0,20">
-        <Button x:Name="CancelButton" MinWidth="96" CornerRadius="7" Click="CancelClick"/>
-        <Button x:Name="SaveButton" MinWidth="96" CornerRadius="7" Style="{StaticResource AccentButtonStyle}" Click="SaveClick"/>
-      </StackPanel>
     </Grid>
   </Grid>
 </Window>

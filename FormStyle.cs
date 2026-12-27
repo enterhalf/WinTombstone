@@ -14,7 +14,7 @@ internal static class FormStyle
         {
             // 系统默认的弹出/关闭转场会与边缘亮起和淡出重叠。只由墓碑自己播放动效。
             NativeHelper.DisableWindowTransitions(window.Handle);
-            window.MotionEnabled = AllowMotion(settings);
+            window.ApplyMotion(settings, SystemMotion);
         }
         window.HandleCreated += (_, _) => Apply();
         if (window.IsHandleCreated) Apply();
@@ -22,13 +22,9 @@ internal static class FormStyle
 
     public static void RefreshMotion(AppSettings settings)
     {
-        bool enabled = AllowMotion(settings);
-        if (!enabled) OverlayForm.FinishTransitions();
-        foreach (Form form in Application.OpenForms)
-            if (form.IsHandleCreated && form is OverlayForm overlay)
-            {
-                overlay.MotionEnabled = enabled;
-                overlay.Invalidate();
-            }
+        bool systemMotion = SystemMotion;
+        // 关闭动效时正在淡出的窗口会直接释放，先取得快照再应用。
+        foreach (var overlay in Application.OpenForms.OfType<OverlayForm>().ToArray())
+            if (overlay.IsHandleCreated) overlay.ApplyMotion(settings, systemMotion);
     }
 }

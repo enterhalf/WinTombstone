@@ -16,15 +16,15 @@
 
 - Windows 10 version 2004 (build 19041) or later, x64. Start the root `WinTombstone.exe` and keep its `Shell` subdirectory intact.
 - Before upgrading, unfreeze all apps in the old version, verify recovery, and exit from the tray. You can then copy `settings.json` beside the new executable. Do not try to migrate active jobs.
-- Closing or minimizing unloads the WinUI 3 interface, discarding any unsaved settings draft. Left-click the tray icon to reopen. The tray process retains hotkeys, jobs and overlays without loading WinUI. When there is nothing to monitor or clean up, the polling timer stops.
+- Closing or minimizing unloads the WinUI 3 interface. Left-click the tray icon to reopen. The tray process retains hotkeys, jobs and overlays without loading WinUI. When there is nothing to monitor or clean up, the polling timer stops.
 
 ## 💡 Why WinTombstone is Necessary
 * You're halfway through a game and need to do something else. Closing the game means a long restart time and losing unsaved progress; leaving it running in the background consumes power and hardware resources.
 * Too many background programs cause your computer to lag. Some software is only needed temporarily; reopening it is a hassle, but running it in the background drains hardware resources.
 
 ## ✨ Core Features
-* **Tombstone Window**: Frozen windows are replaced with blue-outlined previews. The app icon and name appear at the bottom right and, on blurred previews, also at the top left. The app list highlights frozen entries with the same blue outline.
-* **Smooth Interaction**: Click the body of the preview to resume the app or drag it to move the window.
+* **Tombstone Window**: A bordered preview replaces each frozen window. The app icon and name appear at the bottom right and, on blurred previews, also at the top left. The app list marks frozen entries with a blue outline.
+* **Smooth Interaction**: Click the body of the preview to resume the app. If you drag the preview first, the app window is restored at the new position.
 * **Seamless Freezing**: Click the snowflake or its label once to toggle auto-freeze. You can also click the auto-freeze label or switch in the app list.
 
 ## 📖 User Guide
@@ -38,14 +38,15 @@
 
 ### Main Interface Features
 * **List management**: Add one or more executables, filter by status, drag the left handle to reorder, or open the row menu to move or remove an app. Auto-freeze accepts 1–86400 seconds.
-* **Settings**
+* **Settings**: Changes take effect immediately and the tray process saves them automatically. You still need to confirm additions and edits to list entries.
     * **Shortcut Key**: The default shortcut is **`Ctrl + ~`** and can be customized.
     * **Blacklist**: Set programs that are forbidden to freeze. Important Windows system processes cannot be frozen.
     * **Include child processes**: On by default. Explicitly linked programs are independent of this switch.
     * **Linked apps**: Programs are matched by executable name. A shared process resumes when its final owner releases it. Editing the rules does not change an existing freeze session.
     * **Appearance → Frozen window preview**: Clear (default) keeps text and details at the original resolution. Blurred reduces each dimension to about one quarter, applies a Gaussian blur with equal horizontal and vertical spread and releases the original. This retains about 1/16 of the screenshot pixels, not 1/16 of total app memory or peak capture memory. Changes apply on the next freeze.
-    * **Appearance → Theme**: Use the system theme or preview and save a light or dark theme.
-    * **Appearance → Window animations**: Follow Windows by default (off for remote sessions), always animate within WinTombstone, or turn off. Blue highlights travel from the corners to the middle of each edge. The app resumes before the existing cover fades out, allowing clicks through during the fade. No pop-up is created. Minimized windows skip these transitions. This does not change Windows settings or preview quality.
+    * **Appearance → Theme**: Choose the system, light, or dark theme. Changes take effect immediately.
+    * **Appearance → Freeze effect**: Light Realm Force (default) gently unfolds a silver-blue rim that refracts the preview along all four edges. The rim stays still without continuous redraws while the app is frozen. On resume, it dissolves from its current shape, even partway through the opening animation. Ice Blue highlights sweep from the corners to the middle of each edge, leaving a blue outline. Off shows only the plain blue outline. The app resumes before the preview fades, and clicks pass through during the fade. Minimized windows skip animations.
+    * **Appearance → Playback**: Choose “Follow Windows” (default) or “Always play”. Follow Windows skips animations when Windows animations are off or during Remote Desktop sessions. Light Realm Force still shows the static refractive rim.
 * **System Tray**: The software minimizes to the tray. **Right-click** the tray icon to completely exit the program.
 
 ## ❓ Q&A

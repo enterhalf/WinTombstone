@@ -20,6 +20,7 @@ public sealed partial class ShellApp : Application
         var flags = Environment.GetCommandLineArgs();
         _window = new MainWindow(flags.Contains("--offscreen"));
         var dispatcher = _window.DispatcherQueue;
+        int category = Array.IndexOf(flags, "--category");
         _ = Task.Run(async () =>
         {
             try
@@ -32,9 +33,12 @@ public sealed partial class ShellApp : Application
                     {
                         try { _window.Apply(snapshot); }
                         catch (Exception e) { Console.Error.WriteLine(e); Environment.ExitCode = 1; _window.Dismiss(); return; }
-                        int index = Array.IndexOf(flags, "--category");
-                        if (index >= 0 && index + 1 < flags.Length && int.TryParse(flags[index + 1], out int tab) && tab is >= 0 and < 4)
+                        // 启动参数只定位一次，不能让后续快照把用户带回原分组。
+                        if (category >= 0 && category + 1 < flags.Length && int.TryParse(flags[category + 1], out int tab) && tab is >= 0 and < 4)
+                        {
+                            category = -1;
                             _window.Category(tab);
+                        }
                     });
                     if (flags.Contains("--render"))
                     {

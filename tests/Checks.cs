@@ -9,6 +9,7 @@ internal static class Checks
     private static readonly ProcessTarget A = new(new(101, 1), @"C:\test\a.exe");
     private static readonly ProcessTarget B = new(new(102, 2), @"C:\test\b.exe");
     private static readonly ProcessTarget C = new(new(103, 3), @"C:\test\shared.exe");
+    private static readonly string[] Styles = [AnimationStyles.LightRealm, AnimationStyles.Frost];
     private static TargetApp App(ProcessTarget target) => new() { ExePath = target.Path, AppName = Path.GetFileNameWithoutExtension(target.Path) };
     private static void Check(bool condition, string name)
     {
@@ -42,6 +43,7 @@ internal static class Checks
                 TestCatalog();
                 TestSettings();
                 TestPreview();
+                TestEdgeSamples();
                 TestObservation();
                 Trace.Listeners.Add(new TextWriterTraceListener(Console.Error)); Trace.AutoFlush = true;
                 await TestHost();
@@ -157,6 +159,8 @@ internal static class Checks
             Check(s.Whitelist.Count == 1 && s.Whitelist[0].TimeoutSeconds == 30 && s.Language == "CN", "legacy preferences normalized");
             Check(!s.BlurScreenshots && s.EnableAnimations && !s.AlwaysAnimate && s.Theme == "System", "old settings default to a sharp preview and system motion");
             var probe = new Preferences();
+            Check(s.AnimationStyle == AnimationStyles.LightRealm && probe.AnimationStyle == AnimationStyles.LightRealm,
+                "legacy settings without a style and new preferences both use LightRealm");
             var policy = new ShellSnapshot(probe, [], [], false, true);
             Check(!policy.Motion && (policy with { SystemMotion = true }).Motion, "system motion preference is followed by default");
             probe.AlwaysAnimate = true;
@@ -165,8 +169,11 @@ internal static class Checks
             Check(!policy.Motion && !FormStyle.AllowMotion(probe), "explicit motion off takes precedence");
             var draft = s.CopyPreferences(); draft.Blacklist.Add("ignored.exe");
             draft.BlurScreenshots = true;
+            draft.AnimationStyle = AnimationStyles.Frost;
+            draft.AlwaysAnimate = true;
             draft.EnableAnimations = false;
-            Check(s.Blacklist.Count == 0 && !s.BlurScreenshots && s.EnableAnimations, "cancelled draft isolated");
+            Check(s.Blacklist.Count == 0 && !s.BlurScreenshots && s.EnableAnimations && s.AnimationStyle == AnimationStyles.LightRealm,
+                "editing a preference copy leaves the original intact");
             s.ApplyPreferences(draft);
             Check(!FormStyle.AllowMotion(s) && s.BlurScreenshots, "motion off does not disable the static blur");
             for (int i = 1; i <= 15; i++) { s.Whitelist[0].TimeoutSeconds = i; _ = store.QueueWrite(); }
@@ -177,7 +184,8 @@ internal static class Checks
         {
             Check(loaded.Settings.Whitelist[0].TimeoutSeconds == 91 && !File.ReadAllText(path).Contains("IsFrozen"), "exit flush wins queued writes");
             var draft = loaded.Settings.CopyPreferences();
-            Check(draft.BlurScreenshots && !draft.EnableAnimations, "appearance settings survive saving and reopening");
+            Check(draft.BlurScreenshots && !draft.EnableAnimations && draft.AlwaysAnimate && draft.AnimationStyle == AnimationStyles.Frost,
+                "turning motion off preserves the style and system override across a save and reopen");
         }
         using (var blocked = new SettingsStore(path))
         {
@@ -202,6 +210,13 @@ internal static class Checks
         }
         using (var reopened = new SettingsStore(path))
             Check(reopened.Settings.Whitelist[0].TimeoutSeconds == 444, "disposal flushes pending debounced save");
+        foreach (string oldStyle in new[] { "Aurora", "unknown" })
+        {
+            File.WriteAllText(path, $$"""{"AnimationStyle":"{{oldStyle}}","EnableAnimations":false,"Theme":"Dark"}""");
+            using var old = new SettingsStore(path);
+            Check(old.Settings is { AnimationStyle: AnimationStyles.LightRealm, EnableAnimations: false, Theme: "Dark" },
+                $"{oldStyle} falls back to LightRealm without resetting other preferences");
+        }
         File.WriteAllText(path, "{");
         using var invalid = new SettingsStore(path);
         Check(invalid.LoadWarning != null && File.ReadAllText(invalid.LoadWarning) == "{", "bad configuration backed up");
@@ -255,12 +270,58 @@ internal static class Checks
             uniform.GetPixel(18, 11) == uniform.GetPixel(0, 0), "Gaussian edges preserve opaque constant RGB");
     }
 
+    private static void TestEdgeSamples()
+    {
+        // 红绿通道编码客户区坐标。最大化可见区四侧裁切不对称，不能把整张预览缩放进 frame。
+        var client = new Rectangle(0, 0, 256, 192);
+        var frame = new Rectangle(24, 20, 200, 140);
+        const int depth = 24;
+        using var source = new Bitmap(client.Width, client.Height, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
+        for (int y = 0; y < source.Height; y++)
+            for (int x = 0; x < source.Width; x++) source.SetPixel(x, y, Color.FromArgb(x, y, 9));
+        using var blurred = PreviewImage.CreateBlurred(source);
+        foreach (var image in new[] { source, blurred })
+        {
+            var samples = new EdgeSamples(image, client, frame, depth);
+            bool Correct(int inset)
+            {
+                bool At(int edge, int x, int y)
+                {
+                    var c = Color.FromArgb(samples.Sample(edge, .25f, (float)inset / depth));
+                    return Math.Abs(c.R - x) <= 3 && Math.Abs(c.G - y) <= 3 && c.B == 9;
+                }
+                // 顺时针走每条边的四分之一，再沿各自的法线向内采样。
+                return At(0, 74, 20 + inset) && At(1, 223 - inset, 55) &&
+                    At(2, 173, 159 - inset) && At(3, 24 + inset, 124);
+            }
+            Check(Correct(0) && Correct(depth) && Correct(depth * 3 / 2) &&
+                samples.Matches(image, client, frame, depth) && !samples.Matches(image, client, client, depth),
+                $"{image.Size} edge samples follow the cropped frame clockwise at the rim and 1.5 depths inward");
+        }
+    }
+
     private sealed class TestOverlay(TargetApp app, Action resume) : OverlayForm(app, null, resume)
     {
         public void Down(Point p, int clicks = 1) => OnMouseDown(new(MouseButtons.Left, clicks, p.X, p.Y, 0));
         public void MoveTo(Point p) => OnMouseMove(new(MouseButtons.Left, 0, p.X, p.Y, 0));
         public void Up(Point p) => OnMouseUp(new(MouseButtons.Left, 1, p.X, p.Y, 0));
         public void Cancel() => OnMouseCaptureChanged(EventArgs.Empty);
+        public static Point Drag(OverlayForm cover)
+        {
+            // 原生测试拿到的是真实覆盖窗。只调用它的鼠标处理函数，不移动光标、抢捕获或发送全局输入。
+            void Mouse(string method, Point p) => typeof(OverlayForm).GetMethod(method, BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(cover, [new MouseEventArgs(MouseButtons.Left, 1, p.X, p.Y, 0)]);
+            var start = new Point(40, 40);
+            var delta = new Size(47, 29);
+            var target = cover.Location + delta;
+            Mouse(nameof(OnMouseDown), start);
+            Mouse(nameof(OnMouseMove), start + delta);
+            Mouse(nameof(OnMouseUp), start);
+            Check(cover.Location == target && !SystemInformation.VirtualScreen.IntersectsWith(cover.Bounds),
+                "the real cover follows a drag outside the virtual desktop");
+            return target;
+        }
+
         public void ClickThroughWndProc(Point p)
         {
             // 仅将鼠标消息交给当前测试窗体，不向系统发送全局输入。
@@ -277,7 +338,8 @@ internal static class Checks
         int resumes = 0;
         using var overlay = new TestOverlay(app, () => resumes++)
         {
-            ShowInTaskbar = false, Bounds = new(-10000, -10000, 800, 450), MotionEnabled = true
+            ShowInTaskbar = false, Bounds = new(-10000, -10000, 800, 450), MotionEnabled = true,
+            AnimationStyle = AnimationStyles.Frost
         };
         overlay.Show();
         overlay.Refresh();
@@ -286,12 +348,10 @@ internal static class Checks
         var flake = new Point(rect.Right - rect.Height / 2, label.Y);
         var body = new Point(60, 60);
         Check(rect.Width > rect.Height && rect.Contains(flake), "snowflake and text share a hit target");
-        var savedAt = File.GetLastWriteTimeUtc(settingsPath);
         overlay.ClickThroughWndProc(flake); overlay.Refresh();
         Check(app.AutoFreeze && host.Snapshot().Apps.Single().Automatic && host.Monitoring && overlay.ToggleBounds == rect && resumes == 0,
             "single snowflake click updates tray and shell without resuming or moving the hit target");
-        await WaitUntil(() => File.GetLastWriteTimeUtc(settingsPath) > savedAt &&
-            JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(settingsPath))!.Whitelist.Single().AutoFreeze,
+        await WaitUntil(() => ReadSaved(settingsPath).Whitelist.Single().AutoFreeze,
             "a single overlay click persists via the tray debounce without any additional save command");
         overlay.Down(flake, 2); overlay.Up(flake);
         Check(app.AutoFreeze && resumes == 0, "second half of a double click cannot undo the switch");
@@ -333,11 +393,21 @@ internal static class Checks
         Check(bitmap.GetPixel(0, 225) == still.GetPixel(0, 225) && bitmap.GetPixel(400, 225) == still.GetPixel(400, 225),
             "no tint outside the work area or over the center of a frozen window");
         TestRim();
+        TestAnimationStyles();
         TestBadges();
         app.State = FreezeState.Manual;
-        Check(overlay.IsAnimating, "committed cover lights up its own border");
+        overlay.DrawToBitmap(bitmap, overlay.ClientRectangle);
+        Check(overlay.IsAnimating && overlay.HasRenderCache, "committed cover lights up its own buffered border");
         FormStyle.RefreshMotion(new AppSettings { EnableAnimations = false });
-        Check(!overlay.IsAnimating && !overlay.IsDisposed && !overlay.MotionEnabled, "disabling motion leaves a static cover");
+        Check(!overlay.IsAnimating && !overlay.IsDisposed && !overlay.MotionEnabled && !overlay.HasRenderCache,
+            "disabling motion releases the active timer and buffers");
+        app.State = FreezeState.Running;
+        overlay.ApplyMotion(new Preferences(), systemMotion: false);
+        app.State = FreezeState.Manual;
+        overlay.DrawToBitmap(bitmap, overlay.ClientRectangle);
+        Check(!overlay.IsAnimating && !overlay.HasRenderCache && bitmap.GetPixel(12, 90) != border &&
+            bitmap.GetPixel(400, inset) != still.GetPixel(400, inset),
+            "a system-suppressed freeze paints the silver rim immediately without a timer or cache");
         app.State = FreezeState.Running;
         using var cancelled = new TestOverlay(app, () => resumes++)
         {
@@ -351,15 +421,70 @@ internal static class Checks
     private static void TestBadges()
     {
         var app = new TargetApp { ExePath = Path.Combine(Environment.SystemDirectory, "notepad.exe"), AppName = "Notes & Drafts" };
-        using var cover = new OverlayForm(app, new Bitmap(200, 112), () => { }, blurred: true) { ClientSize = new(800, 448) };
+        using var cover = new OverlayForm(app, new Bitmap(200, 112), () => { }, blurred: true);
+        cover.ClientSize = new(cover.LogicalToDeviceUnits(800), cover.LogicalToDeviceUnits(448));
         var top = cover.TopIdentityBounds;
         var bottom = cover.IdentityBounds;
-        Check(!top.IsEmpty && !bottom.IsEmpty && top.Left < bottom.Left && top.Bottom < bottom.Top &&
+        Check(!top.IsEmpty && !bottom.IsEmpty && top.Left < cover.ClientSize.Width / 4 && top.Top < cover.ClientSize.Height / 4 &&
+            top.Left < bottom.Left && top.Bottom < bottom.Top &&
             bottom.Right == cover.ToggleBounds.Left, "blurred preview has two readable identities and a distinct toggle");
+
+        // 纯色底图上分别检查图标和名称的笔画，避开圆角、分隔线和开关；光有布局矩形不算绘制成功。
+        using var clear = new OverlayForm(app, new Bitmap(800, 448), () => { }) { ClientSize = cover.ClientSize };
+        using var missing = new OverlayForm(app, null, () => { }) { ClientSize = cover.ClientSize };
+        using var missingBlur = new OverlayForm(app, null, () => { }, blurred: true) { ClientSize = cover.ClientSize };
+        using var frame = new Bitmap(cover.ClientSize.Width, cover.ClientSize.Height);
+        bool HasIdentity(Rectangle badge)
+        {
+            int inset = badge.Height / 4, split = badge.Left + badge.Height;
+            bool HasDetail(int left, int right)
+            {
+                var first = frame.GetPixel(left, badge.Top + inset).GetBrightness();
+                for (int y = badge.Top + inset; y < badge.Bottom - inset; y++)
+                    for (int x = left; x < right; x++)
+                        if (Math.Abs(frame.GetPixel(x, y).GetBrightness() - first) > .1f) return true;
+                return false;
+            }
+            return badge.Width > badge.Height && HasDetail(badge.Left + inset, split - inset) && HasDetail(split, badge.Right - inset);
+        }
+        foreach (var (preview, blur, name) in new[]
+        {
+            (clear, false, "sharp"), (cover, true, "blurred"),
+            (missing, false, "sharp placeholder"), (missingBlur, true, "blurred placeholder")
+        })
+        {
+            using (var g = Graphics.FromImage(frame)) { g.Clear(Color.Black); preview.PaintOverlay(g, 1); }
+            var identity = preview.IdentityBounds;
+            Check(identity.Right == preview.ToggleBounds.Left && identity.Right > frame.Width / 2 && identity.Top > frame.Height / 2 &&
+                HasIdentity(identity) && preview.TopIdentityBounds.IsEmpty == !blur && HasIdentity(top) == blur,
+                $"{name}: icon and name at bottom right, repeated at top left only in blur mode");
+        }
+
+        // 半透明底板会透出少量光色；只比较圆角内侧的图标和字形，允许底色轻微变化。
+        cover.AnimationStyle = AnimationStyles.LightRealm;
+        cover.MotionEnabled = true;
+        using var still = PaintFrame(cover, 1);
+        using var moving = PaintFrame(cover, .35f);
+        bool Stable(Rectangle badge)
+        {
+            int inset = badge.Height / 5, changed = 0;
+            for (int y = badge.Top + inset; y < badge.Bottom - inset; y++)
+                for (int x = badge.Left + inset; x < badge.Right - inset; x++)
+                    if (Math.Abs(still.GetPixel(x, y).GetBrightness() - moving.GetPixel(x, y).GetBrightness()) > .15f) changed++;
+            return changed < inset;
+        }
+        Check(Stable(top) && Stable(bottom) && Stable(cover.ToggleBounds), "LightRealm leaves both badges and toggle undistorted");
+
         var next = new TargetApp { ExePath = Path.Combine(Temp, "missing.exe") };
         cover.ChangeOwner(next);
         Check(cover.Text == "missing" && cover.Icon?.Handle == SystemIcons.Application.Handle && cover.TopIdentityBounds.Width < top.Width,
             $"owner transfer refreshes both badges and uses icon and name fallbacks ({cover.Text}, {top.Width} -> {cover.TopIdentityBounds.Width})");
+        using var linked = new OverlayForm(next, null, () => { }, blurred: true,
+            windowExePath: Path.Combine(AppContext.BaseDirectory, "WinTombstone.exe"));
+        var identityBefore = (linked.Text, linked.Icon?.Handle);
+        linked.ChangeOwner(app);
+        Check(linked.Text == "WinTombstone" && linked.Icon != null && linked.Icon.Handle != SystemIcons.Application.Handle &&
+            identityBefore == (linked.Text, linked.Icon?.Handle), "a linked window keeps its own executable name and icon on owner transfer");
         cover.ChangeOwner(new TargetApp { AppName = new string('W', 200) });
         cover.ClientSize = new(cover.LogicalToDeviceUnits(198), cover.LogicalToDeviceUnits(96));
         using var bitmap = new Bitmap(cover.Width, cover.Height);
@@ -372,11 +497,84 @@ internal static class Checks
             "a tiny window never retains an invisible toggle target");
     }
 
+    private static void TestAnimationStyles()
+    {
+        var plain = new Bitmap(512, 288, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
+        using (var g = Graphics.FromImage(plain))
+        {
+            g.Clear(Color.FromArgb(17, 28, 55));
+            g.FillRectangle(Brushes.SlateBlue, 180, 96, 150, 90);
+        }
+        using var control = new OverlayForm(App(A), plain, () => { }) { ClientSize = plain.Size };
+        var background = plain.Clone(control.ClientRectangle, plain.PixelFormat);
+        using (var g = Graphics.FromImage(background))
+            for (int y = 8; y < 48; y += 16)
+                for (int x = 8; x < background.Width; x += 16) g.FillRectangle(Brushes.White, x, y, 8, 8);
+        using var cover = new OverlayForm(App(A), background, () => { }) { ClientSize = background.Size, AnimationStyle = AnimationStyles.Frost };
+        using var frame = new Bitmap(background.Width, background.Height);
+        // 同一张底图按进度取样，不等动画时钟，也不依赖特定 DPI 下的参考图。
+        Color[] Sample(float progress)
+        {
+            using (var g = Graphics.FromImage(frame)) cover.PaintOverlay(g, progress);
+            var pixels = new Color[frame.Width / 4 * (frame.Height / 4)];
+            int i = 0;
+            for (int y = 1; y < frame.Height; y += 4)
+                for (int x = 1; x < frame.Width; x += 4) pixels[i++] = frame.GetPixel(x, y);
+            return pixels;
+        }
+        static bool Different(Color[] a, Color[] b) => a.Zip(b, (x, y) =>
+            Math.Abs(x.R - y.R) + Math.Abs(x.G - y.G) + Math.Abs(x.B - y.B)).Count(delta => delta >= 16) >= 16;
+
+        var blue = Sample(1);
+        cover.MotionEnabled = true;
+        Check(Different(Sample(.5f), blue) && Sample(1).SequenceEqual(blue), "Ice Blue settles back to its original outline");
+        cover.AnimationStyle = AnimationStyles.LightRealm;
+        var start = Sample(0);
+        var frozen = Sample(1);
+        Check(Different(start, frozen) && Different(Sample(.35f), frozen) && frozen.SequenceEqual(Sample(1)) && !cover.HasRenderCache,
+            "LightRealm opens into a repeatable refractive still without retaining render resources");
+        cover.ApplyMotion(new Preferences { EnableAnimations = false }, systemMotion: true);
+        Check(blue.SequenceEqual(Sample(1)), "Off preserves the plain Ice Blue outline");
+        cover.ApplyMotion(new Preferences(), systemMotion: false);
+        Check(!cover.MotionEnabled && frozen.SequenceEqual(Sample(1)), "system suppression preserves the same LightRealm still");
+        TestRefraction(control, cover);
+    }
+
+    private static Bitmap PaintFrame(OverlayForm cover, float progress)
+    {
+        var frame = new Bitmap(cover.ClientSize.Width, cover.ClientSize.Height, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
+        using var g = Graphics.FromImage(frame);
+        cover.PaintOverlay(g, progress);
+        return frame;
+    }
+
+    private static void TestRefraction(OverlayForm plain, OverlayForm striped)
+    {
+        plain.AnimationStyle = striped.AnimationStyle = AnimationStyles.LightRealm;
+        plain.MotionEnabled = striped.MotionEnabled = true;
+        using var start = PaintFrame(striped, 0);
+        using var control = PaintFrame(plain, 1);
+        using var frozen = PaintFrame(striped, 1);
+        // 静止边带必须仍然折射截图。只比较白色短纹之间的暗隙，排除两图共有的叠彩。
+        int displaced = 0;
+        for (int y = 4; y < 48; y++)
+            for (int x = 32; x < frozen.Width - 32; x += 2)
+                if ((x % 16 == 4 || y % 16 == 4) &&
+                    frozen.GetPixel(x, y).GetBrightness() - control.GetPixel(x, y).GetBrightness() > .07f) displaced++;
+        for (int y = frozen.Height / 4; y < frozen.Height * 3 / 4; y += 5)
+            for (int x = frozen.Width / 4; x < frozen.Width * 3 / 4; x += 5)
+                if (frozen.GetPixel(x, y) != start.GetPixel(x, y)) throw new Exception($"LightRealm changed the center at {x}, {y}");
+        Check(displaced >= 16, $"the settled rim still refracts the striped edge ({displaced} samples) without changing the center");
+    }
+
     private static void TestRim()
     {
         using var background = new Bitmap(801, 451);
         using (var g = Graphics.FromImage(background)) g.Clear(Color.FromArgb(17, 28, 55));
-        using var cover = new OverlayForm(App(A), new Bitmap(background), () => { }) { ClientSize = background.Size };
+        using var cover = new OverlayForm(App(A), new Bitmap(background), () => { })
+        {
+            ClientSize = background.Size, AnimationStyle = AnimationStyles.Frost, MotionEnabled = true
+        };
         using var image = new Bitmap(801, 451);
         void Paint(float time)
         {
@@ -412,6 +610,13 @@ internal static class Checks
     private static string ShellExe => Environment.GetEnvironmentVariable("WINTOMBSTONE_TEST_SHELL") ??
         Path.GetFullPath(Assembly.GetExecutingAssembly().GetCustomAttributes<AssemblyMetadataAttribute>().Single(a => a.Key == "ShellExecutable").Value!);
 
+    private static AppSettings ReadSaved(string path)
+    {
+        // 轮询时允许宿主原子替换配置，不让检查本身造成文件占用。
+        using var file = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        return JsonSerializer.Deserialize<AppSettings>(file)!;
+    }
+
     private static async Task TestHost()
     {
         string path = Path.Combine(Temp, "tray.json");
@@ -435,18 +640,31 @@ internal static class Checks
         Check(core.Settings.Whitelist.Count == 1 && b.TimeoutSeconds == 500, "stale command cannot edit another row");
         core.Flush();
         await TestOverlayInput(host, b, path);
+        await WaitUntil(() => !ReadSaved(path).Whitelist.Single().AutoFreeze, "the last toggle change reached disk before editing preferences");
         var settings = snapshot.Options;
         settings.BlurScreenshots = true;
-        settings.EnableAnimations = false;
+        settings.AnimationStyle = AnimationStyles.Frost;
+        settings.AlwaysAnimate = true;
         settings.Theme = "Dark";
         settings.LinkedApps["editor.exe"] = ["renderer.exe"];
         Check(!core.Settings.BlurScreenshots && core.Settings.LinkedApps.Count == 0, "snapshot draft isolated");
-        await host.HandleCommand(new(ShellAction.Save, Options: settings));
-        core.Flush();
+        var first = new ShellCommand(ShellAction.Save, Options: settings, PreferenceRevision: snapshot.PreferenceRevision + 1);
+        await host.HandleCommand(first);
+        var next = host.Snapshot();
+        next.Options.EnableAnimations = false;
+        await host.HandleCommand(new(ShellAction.Save, Options: next.Options, PreferenceRevision: next.PreferenceRevision + 1));
+        await host.HandleCommand(first); // 模拟旧版本迟到，既不能回滚新偏好，也不能改回旧列表。
+        var latest = host.Snapshot();
+        Check(latest.PreferenceRevision == first.PreferenceRevision + 1 && !latest.Options.EnableAnimations &&
+            core.Settings.Whitelist.Single() == b && latest.Apps.Single() is { Automatic: false, Seconds: 500 },
+            "the latest preference revision wins without replacing the live app or reverting its state");
+        await WaitUntil(() => ReadSaved(path) is { AnimationStyle: AnimationStyles.Frost, EnableAnimations: false },
+            "the latest preference edit reaches disk through the debounce without flush or shutdown");
         using var saved = new SettingsStore(path);
-        Check(saved.Settings is { BlurScreenshots: true, EnableAnimations: false, Theme: "Dark" } &&
-            saved.Settings.LinkedApps.ContainsKey("EDITOR.EXE") && saved.Settings.Whitelist.Single().ExePath == B.Path,
-            "preferences commit preserves live list and case-insensitive rules");
+        Check(saved.Settings is { BlurScreenshots: true, EnableAnimations: false, AlwaysAnimate: true, Theme: "Dark", AnimationStyle: AnimationStyles.Frost } &&
+            saved.Settings.LinkedApps.TryGetValue("EDITOR.EXE", out var links) && links is ["renderer.exe"] && saved.Settings.Whitelist.Single().ExePath == B.Path &&
+            !File.ReadAllText(path).Contains(nameof(ShellCommand.PreferenceRevision)),
+            "autosave preserves appearance, live list and case-insensitive links but not the session revision");
         Check(core.IsBlacklisted(ShellExe), "settings UI cannot freeze itself");
     }
 
@@ -573,10 +791,21 @@ internal static class Checks
         {
             using var overlay = new OverlayForm(demo, blur ? PreviewImage.CreateBlurred(original) : new Bitmap(original), () => { }, blur);
             overlay.ClientSize = original.Size;
-            Save(overlay, blur ? "blurred" : "clear");
+            string preview = blur ? "blurred" : "clear";
+            Save(overlay, preview);
+            overlay.MotionEnabled = true;
             using var frame = new Bitmap(overlay.Width, overlay.Height);
-            using (var g = Graphics.FromImage(frame)) overlay.PaintOverlay(g, .5f);
-            frame.Save(Path.Combine(Temp, blur ? "rim-blurred.png" : "rim.png"));
+            foreach (string style in Styles)
+            {
+                overlay.AnimationStyle = style;
+                foreach (int percent in new[] { 20, 50, 80, 100 })
+                {
+                    using (var g = Graphics.FromImage(frame)) overlay.PaintOverlay(g, percent / 100f);
+                    frame.Save(Path.Combine(Temp, $"motion-{style}-{preview}-{percent}.png"));
+                    if (style == AnimationStyles.Frost && percent == 50)
+                        frame.Save(Path.Combine(Temp, blur ? "rim-blurred.png" : "rim.png"));
+                }
+            }
         }
         using var full = new Bitmap(3840, 2160, System.Drawing.Imaging.PixelFormat.Format32bppRgb);
         var runtime = Stopwatch.StartNew();
@@ -593,11 +822,21 @@ internal static class Checks
     // 唯一的可执行路径，绝不按名称操作用户的其他应用。
     private static async Task NativeCycle(bool withShell)
     {
+        // 在同一个 UI 回合内比较解冻前后的实际绘制，不让计时器推进相位。
+        static int[] RimLine(OverlayForm window)
+        {
+            using var bitmap = new Bitmap(window.ClientSize.Width, window.ClientSize.Height);
+            window.DrawToBitmap(bitmap, window.ClientRectangle);
+            int y = window.LogicalToDeviceUnits(6);
+            return Enumerable.Range(0, bitmap.Width).Select(x => bitmap.GetPixel(x, y).ToArgb() & 0xffffff).ToArray();
+        }
+
         string exe = Path.Combine(Temp, "Probe.exe");
         foreach (var file in Directory.GetFiles(AppContext.BaseDirectory, "WinTombstone*"))
             File.Copy(file, Path.Combine(Temp, Path.GetFileName(file)), true);
         File.Copy(Path.Combine(AppContext.BaseDirectory, "WinTombstone.Checks.exe"), exe);
         string beat = Path.Combine(Temp, "heartbeat.txt");
+        string shown = beat + ".shown";
         using var child = Process.Start(new ProcessStartInfo(exe) { UseShellExecute = false, CreateNoWindow = true, ArgumentList = { "--probe", beat } })!;
         try
         {
@@ -630,8 +869,7 @@ internal static class Checks
             Check(app.IsAutoFrozen && !NativeHelper.IsWindowVisible(hwnd), "automatic freeze after measured timeout");
             foreground = child.Id;
             await core.TickAsync();
-            await Task.Delay(100);
-            Check(!app.IsFrozen && NativeHelper.IsWindowVisible(hwnd), "automatic foreground resume");
+            await WaitUntil(() => !app.IsFrozen && NativeHelper.IsWindowVisible(hwnd), "automatic foreground resume");
             foreground = Environment.ProcessId;
             time += 3000;
             await core.TickAsync();
@@ -646,10 +884,12 @@ internal static class Checks
                 core.Settings.BlurScreenshots = i == 1;
                 core.Settings.EnableAnimations = i == 0;
                 core.Settings.AlwaysAnimate = i == 0;
+                core.Settings.AnimationStyle = i == 0 ? AnimationStyles.LightRealm : AnimationStyles.Frost;
                 FormStyle.RefreshMotion(core.Settings);
                 Check(await core.FreezeAsync(app, expected: target.Key) && !NativeHelper.IsWindowVisible(hwnd), "native freeze and hide");
                 var overlay = Application.OpenForms.OfType<OverlayForm>().Single();
-                Check(overlay.Committed && overlay.MotionEnabled == FormStyle.AllowMotion(core.Settings), "overlay follows commit and system animation policy");
+                Check(overlay.Committed && overlay.MotionEnabled == FormStyle.AllowMotion(core.Settings) && overlay.AnimationStyle == core.Settings.AnimationStyle,
+                    "overlay follows commit, animation style and system motion policy");
                 Check(overlay.IsAnimating == (i == 0), $"real freeze respects motion setting ({overlay.MotionEnabled}, DPI {overlay.DeviceDpi})");
                 var size = overlay.ClientSize;
                 var expectedSize = i == 1 ? new Size((size.Width + 3) / 4, (size.Height + 3) / 4) : size;
@@ -665,19 +905,24 @@ internal static class Checks
                 var stamp = File.GetLastWriteTimeUtc(beat);
                 await Task.Delay(240);
                 Check(stamp == File.GetLastWriteTimeUtc(beat), "probe heartbeat suspended");
+                if (i == 0) await WaitUntil(() => !overlay.IsAnimating, "rim light releases its timer while the job stays frozen");
+                File.Delete(shown); // 探针已冻结，不会读到上一轮显示记录。
+                var targetPoint = TestOverlay.Drag(overlay);
+                Check(app.IsFrozen && !NativeHelper.IsWindowVisible(hwnd), "dragging leaves the original hidden and frozen");
                 if (i == 1)
                 {
-                    Application.OpenForms.OfType<OverlayForm>().Single().Close();
-                    await Task.Delay(100);
-                    Check(!app.IsFrozen, "closing a cover requests resume");
+                    overlay.Close();
+                    await WaitUntil(() => !app.IsFrozen, "closing a cover requests resume");
                 }
                 else
                 {
-                    if (i == 0) await WaitUntil(() => !overlay.IsAnimating, "rim light releases its timer while the job stays frozen");
                     nint handle = overlay.Handle;
+                    var settled = i == 0 ? RimLine(overlay) : null;
+                    Check(!overlay.HasRenderCache, "a frozen repaint retains no frame, scaled preview or edge samples");
                     Check(core.Unfreeze(app), "native resume");
-                    if (i == 0)
+                    if (settled != null)
                     {
+                        Check(settled.SequenceEqual(RimLine(overlay)), "release starts at the static rim, without a second flash");
                         Check(!app.IsFrozen && overlay.IsFading && overlay.IsAnimating && overlay.Handle == handle &&
                             (NativeHelper.GetWindowLong(handle, NativeHelper.GWL_EXSTYLE) & 0x08080020) == 0x08080020,
                             "resume immediately releases job and fades the same click-through nonactivating HWND");
@@ -689,11 +934,20 @@ internal static class Checks
                 if (i != 0) Check(overlay.IsDisposed, "motion off disposes the cover immediately");
                 await WaitUntil(() => overlay.IsDisposed && !overlay.IsAnimating, "restored window retains no animation timer or cover");
                 await WaitUntil(() => File.GetLastWriteTimeUtc(beat) > stamp && NativeHelper.IsWindowVisible(hwnd), "heartbeat and window restored");
+                await WaitUntil(() => File.Exists(shown), "probe recorded its first visible WM_WINDOWPOSCHANGED");
+                string firstPosition = File.ReadAllText(shown);
+                Check(firstPosition == $"{targetPoint.X},{targetPoint.Y}" && NativeHelper.GetWindowRect(hwnd, out var rect) &&
+                    rect.Left == targetPoint.X && rect.Top == targetPoint.Y,
+                    $"dragged restore (motion={core.Settings.EnableAnimations}, blur={core.Settings.BlurScreenshots}): first visible {firstPosition} and final position match {targetPoint}");
             }
             core.Settings.EnableAnimations = core.Settings.AlwaysAnimate = true;
+            core.Settings.AnimationStyle = AnimationStyles.LightRealm;
             Check(await core.FreezeAsync(app, expected: target.Key), "start fast transition reversal");
             var first = Application.OpenForms.OfType<OverlayForm>().Single();
+            await Task.Delay(420);
+            var interrupted = RimLine(first);
             Check(first.IsAnimating && core.Unfreeze(app) && first.IsFading, "resume can interrupt the edge animation");
+            Check(interrupted.SequenceEqual(RimLine(first)), "the first release frame matches the last painted phase");
             await WaitUntil(() => NativeHelper.IsWindowVisible(hwnd), "probe visible before quick refreeze");
             Check(await core.FreezeAsync(app, expected: target.Key) && first.IsDisposed &&
                 Application.OpenForms.OfType<OverlayForm>().Count() == 1, "refreeze retires the previous fading surface");
@@ -719,6 +973,7 @@ internal static class Checks
             {
                 core.Settings.BlurScreenshots = cycle % 2 == 0;
                 core.Settings.EnableAnimations = cycle % 4 < 2;
+                core.Settings.AnimationStyle = Styles[cycle / 4 % Styles.Length];
                 if (!await core.FreezeAsync(app, expected: target.Key) || !core.RestoreAll())
                     throw new InvalidOperationException($"Repeated freeze {cycle}: {string.Join("; ", messages)}");
                 for (int wait = 0; wait < 80 && (!NativeHelper.IsWindowVisible(hwnd) || Application.OpenForms.OfType<OverlayForm>().Any()); wait++)
@@ -737,7 +992,14 @@ internal static class Checks
                 using (var ui = await OpenShell(tray))
                 {
                     await tray.HandleCommand(new(ShellAction.Freeze, app.ExePath));
-                    Check(tray.Snapshot().Apps.Single().Frozen && !NativeHelper.IsWindowVisible(hwnd), "tray command freezes only its tracked probe");
+                    var state = tray.Snapshot();
+                    Check(state.Apps.Single().Frozen && !NativeHelper.IsWindowVisible(hwnd), "tray command freezes only its tracked probe");
+                    var cover = Application.OpenForms.OfType<OverlayForm>().Single();
+                    state.Options.EnableAnimations = true;
+                    state.Options.AnimationStyle = AnimationStyles.LightRealm;
+                    await tray.HandleCommand(new(ShellAction.Save, Options: state.Options, PreferenceRevision: state.PreferenceRevision + 1));
+                    Check(app.IsFrozen && !NativeHelper.IsWindowVisible(hwnd) && cover.Visible && !cover.IsAnimating && cover.AnimationStyle == AnimationStyles.LightRealm,
+                        "applying a style to a live cover keeps the same frozen session and hidden original");
                     await CloseShell(tray, ui);
                     Check(app.IsFrozen && Application.OpenForms.OfType<OverlayForm>().Single().Visible, "closing WinUI cannot drop the job or its cover");
                 }
@@ -762,12 +1024,40 @@ internal static class Checks
     {
         protected override bool ShowWithoutActivation => true;
         private readonly System.Windows.Forms.Timer _timer = new() { Interval = 40 };
+        private bool _hidden;
+        private Point? _firstVisible;
+
+        protected override void WndProc(ref Message m)
+        {
+            // WM_SHOWWINDOW 发生在显示之前。只锁存隐藏后首次已经可见的位置，不能被紧接着的移动覆盖。
+            const int WM_WINDOWPOSCHANGED = 0x0047;
+            if (m.Msg == WM_WINDOWPOSCHANGED)
+            {
+                bool visible = NativeHelper.IsWindowVisible(m.HWnd);
+                if (!visible) _firstVisible = null;
+                else if (_hidden && NativeHelper.GetWindowRect(m.HWnd, out var rect)) _firstVisible = new(rect.Left, rect.Top);
+                _hidden = !visible;
+            }
+            base.WndProc(ref m);
+        }
+
         public Probe(string beat)
         {
             Text = "WinTombstone Test Probe";
             StartPosition = FormStartPosition.Manual;
-            Bounds = new(-8000, -8000, 300, 180);
-            _timer.Tick += (_, _) => File.WriteAllText(beat, Environment.TickCount64.ToString());
+            var desktop = SystemInformation.VirtualScreen;
+            Bounds = new(desktop.Left - 2048, desktop.Top - 2048, 300, 180);
+            _timer.Tick += (_, _) =>
+            {
+                // 不在窗口消息里做 I/O；心跳只负责发布锁存值，不在这里重新读取窗口位置。
+                File.WriteAllText(beat, Environment.TickCount64.ToString());
+                if (_firstVisible is { } point)
+                {
+                    File.WriteAllText(beat + ".tmp", $"{point.X},{point.Y}");
+                    File.Move(beat + ".tmp", beat + ".shown", overwrite: true);
+                    _firstVisible = null;
+                }
+            };
             _timer.Start();
         }
     }
