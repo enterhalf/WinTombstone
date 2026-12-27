@@ -470,6 +470,13 @@ internal static class Checks
         TestRim();
         TestAnimationStyles();
         TestBadges();
+        // 模拟系统禁动但选择始终播放。首帧已经覆盖，尚未启动入场，不能先露出一圈实色边框。
+        overlay.ApplyMotion(new Preferences { AlwaysAnimate = true }, systemMotion: false);
+        overlay.DrawToBitmap(bitmap, overlay.ClientRectangle);
+        var backdrop = bitmap.GetPixel(0, 90);
+        Check(overlay.MotionEnabled && bitmap.GetPixel(12, 90) == backdrop && bitmap.GetPixel(11 + stroke, 90) == backdrop &&
+            bitmap.GetPixel(400, 12) == backdrop && bitmap.GetPixel(bitmap.Width - 13, 225) == backdrop && bitmap.GetPixel(400, bitmap.Height - 13) == backdrop,
+            "Always play starts LightRealm on the clean preview, including all four maximized edges");
         app.State = FreezeState.Preparing;
         overlay.StartRim();
         overlay.DrawToBitmap(bitmap, overlay.ClientRectangle);
@@ -648,6 +655,12 @@ internal static class Checks
         using var start = PaintFrame(striped, 0);
         using var control = PaintFrame(plain, 1);
         using var frozen = PaintFrame(striped, 1);
+        // 纯色底图的最外一行/列也应有折射的变化，既不能残留固定描边，也不能留一像素空隙。
+        static bool Textured(int length, Func<int, Color> pixel) =>
+            Enumerable.Range(1, 9).Select(i => pixel(length * i / 10)).Distinct().Count() >= 3;
+        Check(Textured(control.Width, x => control.GetPixel(x, 0)) && Textured(control.Width, x => control.GetPixel(x, control.Height - 1)) &&
+            Textured(control.Height, y => control.GetPixel(0, y)) && Textured(control.Height, y => control.GetPixel(control.Width - 1, y)),
+            "the LightRealm material reaches all four outer edges without a separate solid line");
         // 静止边带必须仍然折射截图。只比较白色短纹之间的暗隙，排除两图共有的叠彩。
         int displaced = 0;
         for (int y = 4; y < 48; y++)
@@ -891,7 +904,7 @@ internal static class Checks
             foreach (string style in Styles)
             {
                 overlay.AnimationStyle = style;
-                foreach (int percent in new[] { 20, 50, 80, 100 })
+                foreach (int percent in new[] { 0, 20, 50, 80, 100 })
                 {
                     using (var g = Graphics.FromImage(frame)) overlay.PaintOverlay(g, percent / 100f);
                     frame.Save(Path.Combine(Temp, $"motion-{style}-{preview}-{percent}.png"));

@@ -9,7 +9,6 @@ namespace WinTombstone;
 internal sealed class RadiantRim : IDisposable
 {
     private const int Samples = 640, Rows = 48;
-    internal static readonly Color Outline = Color.FromArgb(104, 175, 202);
     private readonly Bitmap _strip = new(Samples, Rows, PixelFormat.Format32bppPArgb);
     private EdgeSamples? _source;
 
@@ -66,15 +65,15 @@ internal sealed class RadiantRim : IDisposable
         float phase, float opening)
     {
         float scale = .08f + .92f * opening, power = .86f * Smooth(1.6f * opening);
-        float length = Math.Min(34, (width + 2f) / depth);
-        float tangent = (float)depth / (width + 1);
-        float rowStep = (depth - 1f) / (Rows * depth);
+        float length = Math.Min(34, (float)width / depth);
+        float tangent = (float)depth / (width - 1);
+        float halfPixel = .5f / depth;
         for (int x = 0; x < Samples; x++)
         {
-            // 绘制区域内缩一像素。纹素中心先映回客户区像素中心，再按 EdgeSamples 的坐标归一化。
-            float along = (x + .5f) * width / Samples;
-            float u = (along + .5f) / (width + 1);
-            float corner = (Math.Min(along, width - along) + .5f) / depth;
+            // 纹素中心映回可见框，外沿首像素中心为原点。切向两端相距 width - 1，法向以 depth 为单位。
+            float along = Math.Clamp((x + .5f) * width / Samples - .5f, 0, width - 1);
+            float u = along / (width - 1);
+            float corner = Math.Min(along, width - 1 - along) / depth;
             float free = Smooth((corner - .55f) / .59f);
             float p = edge * 37.67f + u * length;
             float swell = free * Noise(.57f * p - 1.25f * phase);
@@ -104,7 +103,7 @@ internal sealed class RadiantRim : IDisposable
             for (int y = 0; y < Rows; y++)
             {
                 int index = y * Samples + x;
-                float v = .5f / depth + (y + .5f) * rowStep;
+                float v = Math.Max(0, (y + .5f) / Rows - halfPixel);
                 float z = v / scale;
                 if (z >= 1) { pixels[index] = 0; continue; }
                 float alpha = power * (1 - Smooth((z - .51f) / .48f));

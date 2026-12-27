@@ -15,7 +15,7 @@ public partial class OverlayForm
     private float _rimProgress = 1;
     private float _lastRealmProgress;
     private float _lastFrostProgress = 1;
-    private bool _systemSuppressed;
+    private bool _motionSuppressed;
     private nint _resumedWindow;
     private int _resumedPid;
     private bool _activateOnFinish;
@@ -25,8 +25,8 @@ public partial class OverlayForm
     internal bool CanFade => Committed && IsHandleCreated && CanAnimate;
     private bool SameOriginal => NativeHelper.GetWindowThreadProcessId(_resumedWindow, out uint pid) != 0 && pid == _resumedPid;
 
-    // 系统禁动时保留静态折射；用户选「关闭」才退回普通蓝边。
-    private bool ShowRealm => AnimationStyle == AnimationStyles.LightRealm && (MotionEnabled || _systemSuppressed);
+    // 系统禁动或动效中止时保留静态折射；用户选「关闭」才退回普通蓝边。
+    private bool ShowRealm => AnimationStyle == AnimationStyles.LightRealm && (MotionEnabled || _motionSuppressed);
 
     internal void ApplyMotion(Preferences settings, bool systemMotion)
     {
@@ -39,7 +39,7 @@ public partial class OverlayForm
         if (IsAnimating && (!animate || settings.AnimationStyle != AnimationStyle)) FinishTransition();
         AnimationStyle = settings.AnimationStyle;
         MotionEnabled = animate;
-        _systemSuppressed = settings.EnableAnimations && !animate;
+        _motionSuppressed = settings.EnableAnimations && !animate;
         Invalidate();
     }
 
@@ -62,11 +62,11 @@ public partial class OverlayForm
                 return;
             }
 
-            int stroke = FrostRim.DrawOutline(g, frame, DeviceDpi, RadiantRim.Outline);
-            int depth = RimDepth(frame);
             // 定时器可能已前进但 WM_PAINT 尚未执行，解冻只从最后实际提交的形态收拢。
             float entry = IsFading ? _lastRealmProgress : progress;
-            if (entry <= 0 || depth <= stroke) return;
+            if (entry <= 0) return; // 光界力不另描边，入场首帧只显示底图和角标。
+            int depth = RimDepth(frame);
+            if (depth <= 0) return;
             // 只有播放期间复用纹理和截图采样。静态重绘按同一相位重建，画完即释放。
             using var still = IsAnimating ? null : new RadiantRim();
             var rim = still ?? (_radiance ??= new RadiantRim());
@@ -74,8 +74,9 @@ public partial class OverlayForm
         }
         catch (Exception ex) when (IsAnimating || ex is OutOfMemoryException or System.Runtime.InteropServices.ExternalException)
         {
-            // GDI+ 资源不足时保留轮廓。由下一次 Tick 收尾，不在绘制中销毁窗口。
+            // 绘制失败只停动效，不切换为普通蓝边。由下一次 Tick 收尾，不在绘制中销毁窗口。
             Trace.TraceWarning(ex.Message);
+            _motionSuppressed |= MotionEnabled;
             MotionEnabled = false;
         }
     }
